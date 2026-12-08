@@ -1,6 +1,6 @@
 {
   "name": "@memoria-labs/splat-viewer",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "MemorIA Gaussian splat viewer (WebGPU) as a React component.",
   "type": "module",
   "files": [
