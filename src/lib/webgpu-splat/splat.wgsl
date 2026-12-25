@@ -92,14 +92,19 @@ fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) ins
   var major: vec2f;
   var minor: vec2f;
   var dotMix = 0.0;
+  // How solid the disc is (1: a dot; 0: the plain Gaussian).
+  var solid = 1.0;
   var visible = 1.0;
+  // Splat wave position: < 0 ahead of the front (still a dot), 0..1 across the grow band.
+  var wave = 1.0e9;
   if (camera.lod.w > 0.5) {
     let dist = length(center);
+    wave = (camera.reveal.y - dist) / camera.reveal.w;
     visible = clamp((camera.reveal.x - dist) / camera.reveal.z, 0.0, 1.0);
     if (visible <= 0.0) {
       return culled();
     }
-    dotMix = 1.0 - clamp((camera.reveal.y - dist) / camera.reveal.w, 0.0, 1.0);
+    dotMix = 1.0 - smoothstep(0.0, 1.0, wave);
   }
 
   if (camera.params.y > 0.5 || dotMix >= 1.0) {
@@ -161,11 +166,18 @@ fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) ins
     let dv = vec2f(cb, lambda1 - ca);
     let dl = length(dv);
     let diag = select(vec2f(1.0, 0.0), dv / dl, dl > 1e-8);
-    major = min(sqrt(2.0 * lambda1), MAX_AXIS_PX) * diag;
-    minor = min(sqrt(2.0 * lambda2), MAX_AXIS_PX) * vec2f(diag.y, -diag.x);
-    // Behind the splat wave front: grow from a dot into the full splat.
-    major = mix(major, diag * DOT_PX, dotMix);
-    minor = mix(minor, vec2f(diag.y, -diag.x) * DOT_PX, dotMix);
+    var majorLen = min(sqrt(2.0 * lambda1), MAX_AXIS_PX);
+    var minorLen = min(sqrt(2.0 * lambda2), MAX_AXIS_PX);
+    solid = 0.0;
+    if (dotMix > 0.0) {
+      // Behind the splat wave front: grow from a dot into the full splat evenly in log size, so a big splat
+      // swells gradually instead of popping out as a disc, and stays solid only while it is dot-sized.
+      majorLen = exp(mix(log(majorLen), log(DOT_PX), dotMix));
+      minorLen = exp(mix(log(minorLen), log(DOT_PX), dotMix));
+      solid = clamp(dotMix * 4.0, 0.0, 1.0) * clamp(2.0 * DOT_PX / majorLen, 0.0, 1.0);
+    }
+    major = majorLen * diag;
+    minor = minorLen * vec2f(diag.y, -diag.x);
   }
 
   // Two triangles: (-1,-1) (1,-1) (1,1) | (-1,-1) (1,1) (-1,1), scaled to the visible half-size.
@@ -181,11 +193,20 @@ fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) ins
   let corner = corners[vertexIndex] * extent;
   let offsetPx = corner.x * major + corner.y * minor;
 
+  // Reveal look: the splat front is a bright, neutral line across the grow band (it keeps each splat's
+  // own colour), marking where the scene ends and the dots begin. It is gone by the end of the band, so the
+  // last splats are plain when the reveal switches off.
+  var rgb = rgba.rgb;
+  if (camera.lod.w > 0.5 && camera.params.y < 0.5) {
+    let glow = exp(-(wave - 0.4) * (wave - 0.4) / 0.25) * (1.0 - smoothstep(0.6, 1.0, wave));
+    rgb = mix(rgb, vec3f(1.0), glow * 0.6);
+  }
+
   var out: VertexOut;
   out.position = vec4f(ndc + offsetPx * 2.0 / camera.viewport, 0.5, 1.0);
-  out.color = rgba;
+  out.color = vec4f(rgb, rgba.a);
   out.uv = corner;
-  out.reveal = vec2f(select(dotMix, 1.0, camera.params.y > 0.5), visible);
+  out.reveal = vec2f(solid, visible);
   return out;
 }
 

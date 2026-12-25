@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { Activity, Cpu, Gauge, Layers3, Maximize2, Minimize2, MonitorSmartphone, Workflow, Zap } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import ProgressRing from '@/components/ProgressRing';
+import { Activity, Cpu, Gauge, Layers3, Minimize2, MonitorSmartphone, Workflow, Zap } from 'lucide-react';
+import { Button, Glass, SplatPerformanceBadge } from 'glisse';
 import type { BenchmarkScore, BenchmarkStatus } from '@/lib/performanceBenchmark';
 import { formatCompactNumber } from '@/lib/performanceBenchmark';
 
@@ -52,38 +51,38 @@ interface MetricRowProps {
 }
 
 const statusDotClass: Record<BenchmarkStatus, string> = {
-  ideal: 'bg-emerald-700 shadow-[0_0_0_3px_rgba(16,185,129,0.18)] dark:bg-emerald-300 dark:shadow-[0_0_10px_rgba(110,231,183,0.55)]',
-  safe: 'bg-emerald-700 dark:bg-emerald-300',
-  ok: 'bg-sky-700 dark:bg-sky-300',
-  warn: 'bg-amber-800 dark:bg-amber-300',
-  danger: 'bg-red-700 dark:bg-red-200',
-  unknown: 'bg-neutral-400 dark:bg-white/40',
+  ideal: 'bg-[color:var(--lg-on)]',
+  safe: 'bg-[color:var(--lg-on)]',
+  ok: 'bg-[color:var(--lg-fill)]',
+  warn: 'bg-[color:var(--lg-muted)]',
+  danger: 'bg-[color:var(--lg-destructive)]',
+  unknown: 'bg-[color:var(--lg-rail)]',
 };
 
 const statusTextClass: Record<BenchmarkStatus, string> = {
-  ideal: 'text-emerald-900 dark:text-emerald-100',
-  safe: 'text-emerald-900 dark:text-emerald-100',
-  ok: 'text-sky-900 dark:text-sky-100',
-  warn: 'text-amber-900 dark:text-amber-200',
-  danger: 'text-red-900 dark:text-red-100',
-  unknown: 'text-[#46464b] dark:text-white/85',
+  ideal: 'text-[color:var(--lg-on)]',
+  safe: 'text-[color:var(--lg-on)]',
+  ok: 'text-[color:var(--lg-fill)]',
+  warn: 'text-[color:var(--lg-muted)]',
+  danger: 'text-[color:var(--lg-destructive)]',
+  unknown: 'text-[color:var(--lg-muted)]',
 };
 
 function MetricRow({ icon, label, value, detail, status }: MetricRowProps) {
   return (
     <div className="grid grid-cols-[1fr_auto] items-center gap-3">
       <div className="flex min-w-0 items-center gap-2">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/[0.05] dark:bg-black/[0.20] text-neutral-800 dark:text-white/85">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[color:var(--lg-within)] text-[color:var(--lg-muted)]">
           {icon}
         </span>
         <div className="min-w-0">
-          <div className="truncate text-[11px] font-semibold uppercase tracking-[0.12em] text-[#46464b] dark:text-white/85">
+          <div className="truncate text-[11px] font-semibold uppercase tracking-[0.12em] text-[color:var(--lg-muted)]">
             {label}
           </div>
           {detail && <div className={`truncate text-xs ${statusTextClass[status ?? 'unknown']}`}>{detail}</div>}
         </div>
       </div>
-      <div className="flex items-center gap-2 font-mono text-sm tabular-nums text-neutral-900 dark:text-white">
+      <div className="flex items-center gap-2 font-mono text-sm tabular-nums text-[color:var(--lg-foreground)]">
         {status && <span className={`h-2 w-2 rounded-full ${statusDotClass[status]}`} />}
         {value}
       </div>
@@ -111,20 +110,7 @@ function apiName(info: PerformanceBenchmarkInfo): string {
   return info.backend === 'webgpu' ? 'WebGPU' : info.webgl2 ? 'WebGL2' : 'WebGL';
 }
 
-const statusBadgeClass = 'shrink-0 rounded-full border border-black/[0.06] dark:border-white/[0.14] bg-black/[0.05] dark:bg-black/[0.20] px-3 py-1 text-[11px] font-semibold';
-
-/** The active-splat count in a ring that fills with the share of the scene being drawn. */
-function SplatRing({ active, total }: { active: number | null; total: number }) {
-  const share = active !== null && total > 0 ? Math.min(1, active / total) : 0;
-  const label = active === null
-    ? 'Sin escena'
-    : `${formatCompactNumber(active)} splats activos: ${Math.round(share * 100)} % de la escena en pantalla`;
-  return (
-    <ProgressRing value={share} label={label}>
-      {active === null ? '—' : formatCompactNumber(active)}
-    </ProgressRing>
-  );
-}
+const statusBadgeClass = 'shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold';
 
 export default function PerformanceBenchmarkPanel({ info, visible, onExpand }: PerformanceBenchmarkPanelProps) {
   // The compact pill by default; the full benchmark on demand.
@@ -133,66 +119,45 @@ export default function PerformanceBenchmarkPanel({ info, visible, onExpand }: P
 
   if (!expanded) {
     return (
-      // pad 6 + 44px circle r22 = 28 (.dock). Phones: centered between the loading circle and the menu; desktop: beside the dock.
-      <section
-        aria-label="Rendimiento"
-        // w-max: at left 50% the pill would only get the right half of the screen and wrap its text
-        className="absolute left-1/2 top-4 z-[240] w-max -translate-x-1/2 glass dock items-center gap-3 isolate text-neutral-900 dark:text-white md:left-auto md:top-6 md:right-[6.5rem] md:translate-x-0"
-      >
-        <SplatRing active={info ? info.activeSplats : null} total={info?.totalSplats ?? 0} />
-        {info ? (
-          <p className="flex items-baseline gap-1.5 px-1">
-            {/* 3 digits wide, so the pill does not jitter as the rate changes */}
-            <span className="w-[3ch] text-right font-mono text-base font-semibold tabular-nums">
-              {info.fps === null ? '—' : Math.round(info.fps)}
-            </span>
-            <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#46464b] dark:text-white/85">FPS</span>
-          </p>
-        ) : (
-          <p className="px-1 text-sm font-medium text-neutral-800 dark:text-white/85">Sin escena</p>
-        )}
-        <button
-          type="button"
-          onClick={() => (onExpand ? onExpand() : setExpanded(true))}
-          title="Ver benchmark completo"
-          aria-label="Ver benchmark completo"
-          className="pill-btn shrink-0 bg-black/[0.04] hover:bg-black/[0.08] dark:bg-black/[0.20] dark:hover:bg-black/[0.32]"
-        >
-          <Maximize2 className="h-4 w-4" />
-        </button>
-      </section>
+      <SplatPerformanceBadge
+        splats={info?.activeSplats ?? null}
+        totalSplats={info?.totalSplats ?? 0}
+        fps={info?.fps ?? null}
+        label="Rendimiento"
+        expandLabel="Ver benchmark completo"
+        onExpand={() => (onExpand ? onExpand() : setExpanded(true))}
+        className="absolute left-1/2 top-4 z-[240] -translate-x-1/2 md:top-6 md:right-[6.5rem] md:left-auto md:translate-x-0"
+      />
     );
   }
 
   return (
     <section
       aria-label="Benchmark de rendimiento Web 3D 2026"
-      className="absolute left-3 right-[5.5rem] top-4 z-[240] glass panel isolate text-neutral-900 dark:text-white md:left-auto md:top-6 md:right-[6.5rem] md:w-[360px]"
+      className="absolute left-3 right-[5.5rem] top-4 z-[240] glass panel isolate text-[color:var(--lg-foreground)] md:left-auto md:top-6 md:right-[6.5rem] md:w-[360px]"
     >
       <div className="mb-3 flex items-start justify-between gap-3 px-2 pt-1">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-sky-900 dark:text-sky-100" />
+            <Activity className="h-4 w-4 text-[color:var(--lg-fill)]" />
             <h2 className="truncate text-sm font-semibold">Benchmark 2026</h2>
           </div>
-          <p className="mt-0.5 truncate text-[11px] text-[#46464b] dark:text-white/85">
+          <p className="mt-0.5 truncate text-[11px] text-[color:var(--lg-muted)]">
             iPhone 13/14, A54/A55, Pixel 7a
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <span className={`${statusBadgeClass} ${statusTextClass[info?.score.overall.status ?? 'unknown']}`}>
+          <Glass className={`${statusBadgeClass} ${statusTextClass[info?.score.overall.status ?? 'unknown']}`}>
             {info?.score.overall.label ?? 'Sin escena'}
-          </span>
+          </Glass>
           <Button
             onClick={() => setExpanded(false)}
-            variant="ghost"
-            size="icon"
+            size="md"
             title="Vista compacta"
             aria-label="Vista compacta"
-            className="h-8 w-8 shrink-0 rounded-full text-[#46464b] dark:text-white/85 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-black/[0.14]"
-          >
-            <Minimize2 className="h-4 w-4" />
-          </Button>
+            icon={<Minimize2 className="h-4 w-4" />}
+            className="!h-8 !w-8 !p-0 shrink-0 rounded-full text-[color:var(--lg-muted)]"
+          />
         </div>
       </div>
 
@@ -208,14 +173,14 @@ export function BenchmarkDetails({ info, embedded = false }: { info: Performance
       {/* The floating panel shows the target and the verdict in its header; the sheet has only a title there */}
       {embedded && (
         <div className="mb-3 flex items-center justify-between gap-3 px-1">
-          <p className="min-w-0 truncate text-[11px] text-[#46464b] dark:text-white/85">iPhone 13/14, A54/A55, Pixel 7a</p>
-          <span className={`${statusBadgeClass} ${statusTextClass[info?.score.overall.status ?? 'unknown']}`}>
+          <p className="min-w-0 truncate text-[11px] text-[color:var(--lg-muted)]">iPhone 13/14, A54/A55, Pixel 7a</p>
+          <Glass className={`${statusBadgeClass} ${statusTextClass[info?.score.overall.status ?? 'unknown']}`}>
             {info?.score.overall.label ?? 'Sin escena'}
-          </span>
+          </Glass>
         </div>
       )}
       {info ? (
-        <div className="panel-inner bg-black/[0.04] dark:bg-black/[0.20] p-2 space-y-2.5">
+        <div className="panel-inner bg-[color:var(--lg-within)] p-2 space-y-2.5">
           <MetricRow
             icon={<Zap className="h-3.5 w-3.5" />}
             label="FPS"
@@ -252,30 +217,30 @@ export function BenchmarkDetails({ info, embedded = false }: { info: Performance
             status={info.score.resolution.status}
           />
 
-          <div className="grid grid-cols-4 gap-2 border-t border-black/[0.06] dark:border-white/[0.14] pt-2 text-[11px]">
-            <div className="panel-chip bg-black/[0.04] dark:bg-black/[0.20] px-2 py-1.5">
-              <div className="text-[#46464b] dark:text-white/85">Sort</div>
-              <div className="font-mono text-neutral-800 dark:text-white">{info.sortTimeMs.toFixed(1)} ms</div>
+          <div className="grid grid-cols-4 gap-2 border-t border-[color:var(--lg-separator)] pt-2 text-[11px]">
+            <div className="panel-chip bg-[color:var(--lg-within)] px-2 py-1.5">
+              <div className="text-[color:var(--lg-muted)]">Sort</div>
+              <div className="font-mono text-[color:var(--lg-foreground)]">{info.sortTimeMs.toFixed(1)} ms</div>
             </div>
-            <div className="panel-chip bg-black/[0.04] dark:bg-black/[0.20] px-2 py-1.5" title="Tiempo de GPU del último fotograma dibujado">
-              <div className="text-[#46464b] dark:text-white/85">GPU</div>
-              <div className="font-mono text-neutral-800 dark:text-white">{info.gpuMs === null ? 'N/A' : `${info.gpuMs.toFixed(1)} ms`}</div>
+            <div className="panel-chip bg-[color:var(--lg-within)] px-2 py-1.5" title="Tiempo de GPU del último fotograma dibujado">
+              <div className="text-[color:var(--lg-muted)]">GPU</div>
+              <div className="font-mono text-[color:var(--lg-foreground)]">{info.gpuMs === null ? 'N/A' : `${info.gpuMs.toFixed(1)} ms`}</div>
             </div>
-            <div className="panel-chip bg-black/[0.04] dark:bg-black/[0.20] px-2 py-1.5">
-              <div className="text-[#46464b] dark:text-white/85">Heap JS</div>
-              <div className="font-mono text-neutral-800 dark:text-white">{formatMB(info.jsHeapMB)}</div>
+            <div className="panel-chip bg-[color:var(--lg-within)] px-2 py-1.5">
+              <div className="text-[color:var(--lg-muted)]">Heap JS</div>
+              <div className="font-mono text-[color:var(--lg-foreground)]">{formatMB(info.jsHeapMB)}</div>
             </div>
-            <div className="panel-chip bg-black/[0.04] dark:bg-black/[0.20] px-2 py-1.5">
-              <div className="text-[#46464b] dark:text-white/85">API</div>
-              <div className="font-mono text-neutral-800 dark:text-white">{apiName(info)}</div>
+            <div className="panel-chip bg-[color:var(--lg-within)] px-2 py-1.5">
+              <div className="text-[color:var(--lg-muted)]">API</div>
+              <div className="font-mono text-[color:var(--lg-foreground)]">{apiName(info)}</div>
             </div>
           </div>
         </div>
       ) : (
-        <div className="panel-inner flex items-center gap-2 bg-black/[0.04] dark:bg-black/[0.20] px-3 py-3 text-sm text-neutral-800 dark:text-white/85">
-          <Gauge className="h-4 w-4 text-[#46464b] dark:text-white/85" />
+        <Glass className="panel-inner flex items-center gap-2 px-3 py-3 text-sm text-[color:var(--lg-muted)]">
+          <Gauge className="h-4 w-4 text-[color:var(--lg-muted)]" />
           Carga una escena para medir el objetivo movil.
-        </div>
+        </Glass>
       )}
     </>
   );

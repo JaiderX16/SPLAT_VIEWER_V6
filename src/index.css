@@ -63,9 +63,9 @@
     position: relative;
     width: 100%;
     height: 100%;
-    overflow: hidden;
+    overflow: visible;
     background: #c8c8cd;
-    color: hsl(var(--foreground));
+    color: var(--lg-foreground);
     font-family: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
   .msv--fullscreen-fallback {
@@ -95,41 +95,21 @@
     --ui-inner-radius: calc(var(--ui-panel-radius) - var(--ui-panel-pad)); /* 16px */
     --ui-chip-radius: calc(var(--ui-inner-radius) - 8px);                  /* 8px  */
 
-    /* Light = "pearl frost": pale-gray glass over a pearl field, dark ink.
-       50% glass: over the field ~#c7c7cc (neutral-900 10.6:1); over dark scene areas
-       primary text still ≥ 4.6:1. Heavier blur keeps what shows through calm. */
-    --glass-bg: rgba(198, 198, 204, 0.5);
-    --glass-bg-strong: rgba(198, 198, 204, 0.72);
-    --glass-border: rgba(0, 0, 0, 0.07);
-    --glass-depth: 0 10px 40px -12px rgba(0, 0, 0, 0.18);
+    /* Reuse Glisse's theme tokens so the viewer chrome follows the same palette. */
+    --glass-bg: var(--lg-glass);
+    --glass-bg-strong: var(--lg-surface);
+    --glass-border: var(--lg-surface-edge);
+    --glass-depth: 0 10px 40px -12px var(--lg-shadow);
     --glass-blur: 40px;
-    --ui-field: #c8c8cd;
-    --ui-ink: #171717;              /* text primary */
-    --ui-ink-2: #262626;            /* text secondary, idle icons (neutral-800) */
-    --ui-hover: rgba(0, 0, 0, 0.06);
-    --ui-pressed: rgba(0, 0, 0, 0.08);
-    --ui-divider: rgba(0, 0, 0, 0.08);
-    --ui-focus: #0369a1;            /* sky-700 */
-    --ui-danger-hover-bg: rgba(239, 68, 68, 0.1);
-    --ui-danger-hover-text: #7f1d1d; /* red-900 */
-  }
-
-  /* Dark = "smoke glass": translucent graphite, white ink, selected states lighten. */
-  .dark .msv {
-    --glass-bg: rgba(30, 30, 32, 0.66);
-    --glass-bg-strong: rgba(30, 30, 32, 0.78);
-    --glass-border: rgba(255, 255, 255, 0.14);
-    --glass-depth: 0 10px 40px -12px rgba(0, 0, 0, 0.35);
-    --glass-blur: 32px;
-    --ui-field: #0a0a0c;
-    --ui-ink: #ffffff;
-    --ui-ink-2: rgba(255, 255, 255, 0.85);
-    --ui-hover: rgba(0, 0, 0, 0.14);
-    --ui-pressed: rgba(255, 255, 255, 0.1);
-    --ui-divider: rgba(255, 255, 255, 0.14);
-    --ui-focus: #bae6fd;             /* sky-200 */
-    --ui-danger-hover-bg: rgba(239, 68, 68, 0.22);
-    --ui-danger-hover-text: #fee2e2; /* red-100 */
+    --ui-field: var(--lg-field-glass);
+    --ui-ink: var(--lg-foreground);
+    --ui-ink-2: var(--lg-muted);
+    --ui-hover: var(--lg-hover);
+    --ui-pressed: var(--lg-selection);
+    --ui-divider: var(--lg-separator);
+    --ui-focus: var(--lg-fill);
+    --ui-danger-hover-bg: color-mix(in srgb, var(--lg-destructive) 10%, transparent);
+    --ui-danger-hover-text: var(--lg-destructive);
   }
 }
 
@@ -157,39 +137,6 @@
     gap: 4px;
     padding: var(--ui-pad);
     border-radius: var(--ui-dock-radius);
-  }
-
-  .viewer-tools__panel {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    max-height: 0;
-    /* Closed, it takes back the dock's 4px gap: the dock is then a perfect circle, not 4px taller than wide. */
-    margin-top: -4px;
-    overflow: hidden;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition:
-      max-height 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      margin-top 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
-      opacity 180ms ease,
-      visibility 0s linear 280ms;
-  }
-  .viewer-tools__panel--open {
-    max-height: 600px;
-    margin-top: 0;
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-    transition-delay: 0s;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .viewer-tools__panel {
-      transition: none;
-    }
   }
 
   .pill-btn {
@@ -258,16 +205,6 @@
     border-radius: var(--ui-chip-radius);
   }
 
-  .dock-divider {
-    align-self: center;
-    width: 60%;
-    height: 1px;
-    background: var(--ui-divider);
-  }
-  .dock-divider--vertical {
-    width: 1px;
-    height: 20px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -286,19 +223,13 @@
     margin: -22px 0 0 -22px;
     border-radius: 9999px;
     /* Drawn over the 3D scene, so it contrasts with the scene, not the glass. */
-    border: 2px solid rgba(23, 23, 23, 0.85);
-    box-shadow: 0 0 18px rgba(125, 211, 252, 0.55);
+    border: 2px solid var(--lg-foreground);
+    box-shadow: 0 0 18px color-mix(in srgb, var(--lg-fill) 55%, transparent);
     pointer-events: none;
     animation: nav-ripple 650ms cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
   }
   .nav-ripple--map {
-    border-color: #0891b2; /* cyan-600 */
-  }
-  .dark .nav-ripple {
-    border-color: rgba(255, 255, 255, 0.9);
-  }
-  .dark .nav-ripple--map {
-    border-color: #67e8f9; /* cyan-300 */
+    border-color: var(--lg-fill);
   }
 }
 
@@ -317,4 +248,57 @@
   .nav-ripple {
     animation-duration: 1ms;
   }
+}
+
+.msv .lg-sheet-glass {
+  --lg-edge: color-mix(in srgb, var(--lg-foreground) 9%, transparent);
+  box-shadow: 0 12px 40px var(--lg-shadow);
+}
+
+.msv[data-theme='light'] .lg-sheet-glass {
+  --lg-rim-shine: 0.3;
+}
+
+.msv[data-theme='dark'] .lg-sheet-glass {
+  --lg-rim-shine: 0.13;
+}
+
+.msv-sidebar .lg-sidebar-bar {
+  transition:
+    --lg-sidebar-gone var(--lg-sidebar-ease),
+    inset-inline-start var(--lg-sidebar-ease),
+    inset-block var(--lg-sidebar-ease);
+}
+
+.msv-sidebar .lg-sidebar[data-side='start'][data-state='expanded'] > .lg-sidebar-bar {
+  inset-inline-start: calc(var(--lg-sidebar-inset, 0px) + var(--lg-sidebar-width, 240px) - 60px);
+}
+
+.msv-sidebar .lg-sidebar[data-side='start'][data-state='expanded'] > .lg-sidebar-bar > .lg-sidebar-trigger {
+  top: calc(var(--lg-sidebar-inset, 0px) + 16px);
+  width: 44px;
+  height: 44px;
+}
+
+.msv-sidebar .lg-sidebar[data-side='start'][data-state='collapsed'][data-collapsible='offcanvas'] > .lg-sidebar-bar {
+  inset-inline-start: var(--lg-sidebar-inset, 0px);
+}
+
+.msv-sidebar .lg-sidebar-header.flex-row-reverse > .lg-sidebar-trigger-slot {
+  width: 44px;
+  height: 44px;
+  margin-block-start: 0;
+  margin-inline-end: 0;
+}
+
+.msv-sidebar .lg-scroll-area > .lg-scroll-view {
+  scrollbar-width: none;
+}
+
+.msv-sidebar .lg-scroll-area > .lg-scroll-view::-webkit-scrollbar {
+  display: none;
+}
+
+.msv-sidebar .lg-scroll-area > .lg-scroller {
+  display: none;
 }

@@ -1,4 +1,6 @@
-import { X, Upload } from 'lucide-react';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { Button, ScrollArea, SearchField, Sidebar as GlisseSidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger } from 'glisse';
+import { Upload } from 'lucide-react';
 import { type LoadOptions } from '@/components/SceneUploader';
 
 export interface SceneModelItem {
@@ -16,6 +18,16 @@ export interface SidebarProps {
   setIsOpen: (isOpen: boolean) => void;
 }
 
+const sidebarStyle: CSSProperties & Record<`--${string}`, string> = {
+  position: 'absolute',
+  inset: 0,
+  zIndex: 300,
+  minHeight: 0,
+  pointerEvents: 'none',
+  '--lg-sidebar-width': '320px',
+  '--lg-sidebar-inset': '16px',
+};
+
 export default function Sidebar({
   models = [],
   activeId,
@@ -24,92 +36,98 @@ export default function Sidebar({
   isOpen,
   setIsOpen,
 }: SidebarProps) {
-  if (!isOpen) return null;
+  const [search, setSearch] = useState('');
+  const query = search.trim().toLowerCase();
+  const filteredModels = useMemo(
+    () =>
+      models
+        .map((model, index) => ({ model, index }))
+        .filter(({ model }) => !query || model.name.toLowerCase().includes(query)),
+    [models, query],
+  );
 
   return (
-    <aside
-      aria-label="Panel lateral de escenas"
-      // Concentric radii: pad 18 + 48px upload pill r24 = 42 (the 44px close pill sits ~concentric too);
-      // rows: pad 8 + 40px circle r20 = 28.
-      className="absolute top-4 left-4 bottom-4 w-[320px] z-[300] flex flex-col gap-2 p-[18px] rounded-[42px] glass overflow-hidden isolate"
+    <SidebarProvider
+      open={isOpen}
+      onOpenChange={setIsOpen}
+      shortcut={false}
+      className="msv-sidebar"
+      style={sidebarStyle}
     >
-      {/* Header */}
-      <div className="flex justify-end">
-        <button
-          onClick={() => setIsOpen(false)}
-          className="pill-btn"
-          title="Cerrar panel"
-          aria-label="Cerrar panel"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+      <GlisseSidebar aria-label="Biblioteca de escenas" collapsible="offcanvas" value={activeId}>
+        <SidebarHeader className="flex-row-reverse items-center gap-3">
+          <SidebarTrigger
+            aria-label={isOpen ? 'Cerrar panel de escenas' : 'Mostrar panel de escenas'}
+            title={isOpen ? 'Cerrar panel' : 'Mostrar panel'}
+          />
+          <SearchField
+            aria-label="Buscar escenas"
+            placeholder="Buscar escenas…"
+            size="lg"
+            className="min-w-0 flex-1"
+            value={search}
+            onValueChange={setSearch}
+          />
+        </SidebarHeader>
 
-      {/* Scene Library */}
-      <div className="flex-1 overflow-y-auto py-2">
-        <div className="mb-3 px-3">
-          <span className="text-[10px] font-bold tracking-[0.15em] uppercase text-[#46464b] dark:text-white/85">
-            Biblioteca de escenas
-          </span>
-        </div>
-        <div className="space-y-1">
-          {models.map((model, index) => {
-            const isActive = activeId === model.url;
-            const num = String(index + 1).padStart(2, '0');
-            return (
-              <button
-                key={model.name}
-                onClick={() => onSelectModel(model.name)}
-                className={`
-                  w-full flex items-center gap-3 p-2 pr-4 rounded-[28px] transition-colors duration-150 text-left
-                  ${isActive
-                    ? 'bg-black/[0.05] dark:bg-black/[0.20] border border-black/[0.06] dark:border-white/[0.14]'
-                    : 'hover:bg-black/[0.04] dark:hover:bg-black/[0.14] border border-transparent'
-                  }
-                `}
-              >
-                <div
-                  className={`
-                    w-10 h-10 rounded-full flex items-center justify-center text-[10px] font-bold tabular-nums
-                    ${isActive ? 'bg-black/[0.06] dark:bg-black/[0.20] text-neutral-900 dark:text-white' : 'bg-black/[0.04] dark:bg-black/[0.20] text-[#46464b] dark:text-white/85'}
-                  `}
-                >
-                  {num}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div
-                    className={`text-sm font-medium truncate ${isActive ? 'text-neutral-900 dark:text-white' : 'text-neutral-800 dark:text-white/85'}`}
-                  >
-                    {model.name}
-                  </div>
-                  <div className="text-[10px] text-[#46464b] dark:text-white/85 font-medium uppercase tracking-wider mt-0.5">
-                    Splat
-                  </div>
-                </div>
-                <div
-                  className={`
-                    w-1.5 h-1.5 rounded-full
-                    ${isActive ? 'bg-neutral-900 dark:bg-white dark:shadow-[0_0_6px_rgba(255,255,255,0.5)]' : 'bg-black/[0.06] dark:bg-black/[0.20]'}
-                  `}
-                />
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        <ScrollArea bar={72} foot={76}>
+          <SidebarContent>
+            <SidebarGroup>
+              <SidebarGroupLabel>Escenas</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {filteredModels.map(({ model, index }) => {
+                    const isActive = activeId === model.url;
+                    return (
+                      <SidebarMenuItem key={model.url}>
+                        <SidebarMenuButton
+                          value={model.url}
+                          isActive={isActive}
+                          size="lg"
+                          className="!rounded-[22px]"
+                          onClick={() => onSelectModel(model.name)}
+                        >
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[color:var(--lg-within)] text-[10px] font-semibold tabular-nums text-[color:var(--lg-muted)]">
+                            {String(index + 1).padStart(2, '0')}
+                          </span>
+                          <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                            <span className="min-w-0">
+                              <span className="block truncate text-[13px] font-medium">{model.name}</span>
+                              <span className="mt-0.5 block text-[10px] font-medium uppercase tracking-wider text-[color:var(--lg-muted)]">
+                                Splat
+                              </span>
+                            </span>
+                            <span
+                              aria-hidden="true"
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${isActive ? 'bg-[color:var(--lg-fill)]' : 'bg-[color:var(--lg-within)]'}`}
+                            />
+                          </span>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+                {query && filteredModels.length === 0 && (
+                  <p className="px-3 py-6 text-center text-sm text-[color:var(--lg-muted)]">
+                    No se encontraron escenas
+                  </p>
+                )}
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </SidebarContent>
+        </ScrollArea>
 
-      {/* Footer */}
-      <div>
-        <button
-          onClick={onUpload}
-          className="w-full flex items-center justify-center gap-2 h-12 rounded-full bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-black/85 dark:hover:bg-white/90 active:scale-[0.98] transition-all duration-150"
-        >
-          <Upload className="w-4 h-4" />
-          <span className="text-xs font-semibold tracking-wider uppercase">
+        <SidebarFooter>
+          <Button
+            icon={<Upload className="h-4 w-4" />}
+            size="lg"
+            className="!h-11 w-full justify-center"
+            onClick={onUpload}
+          >
             Cargar escena
-          </span>
-        </button>
-      </div>
-    </aside>
+          </Button>
+        </SidebarFooter>
+      </GlisseSidebar>
+    </SidebarProvider>
   );
 }

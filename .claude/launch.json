@@ -29,7 +29,7 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": [
         "--prefix",
-        "../../SPOT/Memoria-Radar",
+        "../../SPOT/SPOT",
         "run",
         "dev",
         "--",

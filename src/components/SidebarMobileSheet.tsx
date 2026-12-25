@@ -7,6 +7,7 @@ import React, {
   useLayoutEffect,
 } from 'react';
 import { Search, ArrowLeft, X, Upload } from 'lucide-react';
+import { Button, Glass, SearchField } from 'glisse';
 import { type SceneModelItem } from './Sidebar';
 
 export type SheetState = 'idle' | 'half' | 'full';
@@ -21,6 +22,9 @@ const HALF_RATIO = 0.45;
 const FULL_RATIO = 0.8;
 const IDLE_MAX_WIDTH = 320;
 const HALF_WIDTH_RATIO = 0.94;
+const SHEET_HEADER_BUTTON_SIZE = 44;
+const SHEET_HEADER_INSET = 16;
+const SHEET_CORNER_RADIUS = SHEET_HEADER_BUTTON_SIZE / 2 + SHEET_HEADER_INSET;
 
 // ============================================================================
 // HOOKS
@@ -103,20 +107,20 @@ function computeSheetGeometry(currentH: number, snapHeights: SnapHeights, screen
 
   if (currentH <= idleH) {
     width = idleW;
-    radTop = 48;
-    radBottom = 48;
+    radTop = SHEET_CORNER_RADIUS;
+    radBottom = SHEET_CORNER_RADIUS;
     bottom = 22;
   } else if (currentH <= halfH) {
     const t = (currentH - idleH) / (halfH - idleH);
     width = lerp(idleW, halfW, t);
-    radTop = 48;
-    radBottom = 48;
+    radTop = SHEET_CORNER_RADIUS;
+    radBottom = SHEET_CORNER_RADIUS;
     bottom = lerp(22, (screenW - halfW) / 2, t);
   } else {
     const t = (currentH - halfH) / (fullH - halfH);
     width = lerp(halfW, fullW, t);
-    radTop = 48;
-    radBottom = lerp(48, 0, t); // reaches the screen's bottom edge: square corners there
+    radTop = SHEET_CORNER_RADIUS;
+    radBottom = lerp(SHEET_CORNER_RADIUS, 0, t); // reaches the screen's bottom edge: square corners there
     bottom = lerp((screenW - halfW) / 2, 0, t);
   }
 
@@ -140,7 +144,7 @@ const ClearButton = ({ onClear }: { onClear: (e: React.MouseEvent) => void }) =>
     type="button"
     aria-label="Limpiar búsqueda"
     onClick={onClear}
-    className="p-1 rounded-full hover:bg-black/[0.06] dark:hover:bg-black/[0.14] text-neutral-800 dark:text-white/85 transition-colors"
+    className="p-1 rounded-full hover:bg-[color:var(--lg-hover)] text-[color:var(--lg-muted)] transition-colors"
   >
     <X size={16} />
   </button>
@@ -192,68 +196,55 @@ const SearchBar = ({
         isExpanded ? 'px-4' : 'px-0 py-0'
       }`}
     >
-      <div
-        role={isExpanded ? undefined : 'button'}
-        aria-label={isExpanded ? undefined : 'Abrir búsqueda'}
-        tabIndex={isExpanded ? undefined : 0}
-        onClick={handleContainerClick}
-        onKeyDown={(e) => {
-          if (!isExpanded && (e.key === 'Enter' || e.key === ' ')) onExpand();
-        }}
-        className={`flex items-center overflow-hidden transition-all duration-700 ${
-          isExpanded ? 'cursor-text' : 'cursor-pointer'
-        } ${
-          isExpanded
-            ? 'bg-black/[0.06] dark:bg-black/[0.20] rounded-full px-4 h-14'
-            : 'bg-transparent rounded-full px-6 h-14'
-        }`}
-      >
-        {/* Botón icono izquierdo */}
-        <button
-          type="button"
-          aria-label={isExpanded ? 'Cerrar búsqueda' : 'Buscar'}
-          className={`transition-all duration-700 flex items-center justify-center shrink-0 ${
-            isExpanded ? 'pr-2' : 'pr-3'
-          } text-neutral-800 dark:text-white/85`}
-          onClick={handleBackClick}
-        >
-          {isExpanded ? <ArrowLeft size={20} /> : <Search size={22} />}
-        </button>
-
-        {/* Input */}
-        <input
+      {isExpanded ? (
+        <SearchField
           ref={inputRef}
-          type="search"
+          size="lg"
+          placeholder={placeholder}
+          value={value}
+          onValueChange={onChange}
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          readOnly={!isExpanded}
           aria-label={placeholder}
-          className={`w-full bg-transparent outline-none text-[16px] h-full transition-all duration-700 ${
-            !isExpanded ? 'pointer-events-none select-none' : ''
-          } ${
-            isExpanded
-              ? 'text-neutral-900 dark:text-white placeholder:text-[#46464b] dark:placeholder:text-white/70'
-              : 'text-neutral-800 dark:text-white/85 placeholder:text-[#46464b] dark:placeholder:text-white/70'
-          }`}
+          icon={
+            <button
+              type="button"
+              aria-label="Cerrar búsqueda"
+              title="Cerrar búsqueda"
+              onClick={handleBackClick}
+              className="grid h-5 w-5 place-items-center text-[color:var(--lg-muted)]"
+            >
+              <ArrowLeft size={20} />
+            </button>
+          }
+          trailing={
+            value ? (
+              <ClearButton onClear={handleClear} />
+            ) : (
+              <Search size={18} className="text-[color:var(--lg-muted)]" aria-hidden />
+            )
+          }
+          clearable={false}
+          className="w-full max-w-none rounded-full bg-[color:var(--lg-field-glass)]"
         />
-
-        {/* Botón derecho (clear / icono search) */}
+      ) : (
         <div
-          className={`shrink-0 transition-all duration-700 flex items-center justify-center overflow-hidden ${
-            isExpanded ? 'w-6 opacity-100 ml-2' : 'w-0 opacity-0 ml-0'
-          }`}
+          role="button"
+          aria-label="Abrir búsqueda"
+          tabIndex={0}
+          onClick={handleContainerClick}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') onExpand();
+          }}
+          className="flex h-14 cursor-pointer items-center overflow-hidden rounded-full bg-transparent px-6 transition-all duration-700"
         >
-          {value ? (
-            <ClearButton onClear={handleClear} />
-          ) : (
-            <Search size={18} className="text-[#46464b] dark:text-white/85" aria-hidden />
-          )}
+          <Search size={22} className="shrink-0 text-[color:var(--lg-muted)]" aria-hidden />
+          <span className="ml-3 truncate text-[16px] text-[color:var(--lg-muted)]">
+            {placeholder}
+          </span>
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -278,7 +269,7 @@ const DragHandle = ({ isVisible, onPointerDown, onPointerMove, onPointerUp }: Dr
     onPointerUp={onPointerUp}
     onPointerCancel={onPointerUp}
   >
-    <div className="w-12 h-[5px] bg-black/[0.10] dark:bg-white/[0.20] rounded-full pointer-events-none" />
+    <div className="w-12 h-[5px] bg-[color:var(--lg-rail)] rounded-full pointer-events-none" />
   </div>
 );
 
@@ -298,33 +289,33 @@ const ModelItem = ({ model, index, isActive, onSelect }: ModelItemProps) => {
       className={`
         w-full flex items-center gap-3 px-3 py-3 rounded-2xl transition-all duration-200 text-left
         ${isActive
-          ? 'bg-black/[0.05] dark:bg-black/[0.20] border border-black/[0.06] dark:border-white/[0.14]'
-          : 'hover:bg-black/[0.04] dark:hover:bg-black/[0.14] border border-transparent'
+          ? 'bg-[color:var(--lg-selection)] border border-[color:var(--lg-edge)]'
+          : 'hover:bg-[color:var(--lg-hover)] border border-transparent'
         }
       `}
     >
       <div
         className={`
           w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold
-          ${isActive ? 'bg-black/[0.06] dark:bg-black/[0.20] text-neutral-900 dark:text-white' : 'bg-black/[0.04] dark:bg-black/[0.20] text-[#46464b] dark:text-white/85'}
+          ${isActive ? 'bg-[color:var(--lg-within-active)] text-[color:var(--lg-foreground)]' : 'bg-[color:var(--lg-within)] text-[color:var(--lg-muted)]'}
         `}
       >
         {num}
       </div>
       <div className="flex-1 min-w-0">
         <div
-          className={`text-sm font-medium truncate ${isActive ? 'text-neutral-900 dark:text-white' : 'text-neutral-800 dark:text-white/85'}`}
+          className={`text-sm font-medium truncate ${isActive ? 'text-[color:var(--lg-foreground)]' : 'text-[color:var(--lg-muted)]'}`}
         >
           {model.name}
         </div>
-        <div className="text-[10px] text-[#46464b] dark:text-white/85 font-medium uppercase tracking-wider mt-0.5">
+        <div className="text-[10px] text-[color:var(--lg-muted)] font-medium uppercase tracking-wider mt-0.5">
           Splat
         </div>
       </div>
       <div
         className={`
           w-1.5 h-1.5 rounded-full
-          ${isActive ? 'bg-neutral-900 dark:bg-white dark:shadow-[0_0_6px_rgba(255,255,255,0.5)]' : 'bg-black/[0.06] dark:bg-black/[0.20]'}
+          ${isActive ? 'bg-[color:var(--lg-fill)]' : 'bg-[color:var(--lg-within)]'}
         `}
       />
     </button>
@@ -492,12 +483,11 @@ const SidebarMobileSheet = ({
   if (!isMobile) return null;
 
   return (
-    <div
+    <Glass
       ref={sheetRef}
       role="dialog"
       aria-label="Biblioteca de escenas"
-      // The same glass as the panels and the dock (the user found the stronger glass too dark here).
-      className={`absolute left-1/2 z-[900] glass overflow-hidden flex flex-col pointer-events-auto ${transitionClass} ${className}`}
+      className={`absolute left-1/2 z-[900] flex flex-col pointer-events-auto lg-sheet-glass ${transitionClass} ${className}`}
       style={{
         bottom: `${geometry.bottom}px`,
         height: `${currentH}px`,
@@ -523,16 +513,15 @@ const SidebarMobileSheet = ({
         <div className="shrink-0 px-4">
           {/* Circle and title right on the sheet; equal 44px columns either side keep the title centered */}
           <div className="grid grid-cols-[2.75rem_1fr_2.75rem] items-center">
-            <button
-              type="button"
+            <Button
               aria-label={panel ? 'Volver' : 'Volver a las escenas'}
               title={panel ? 'Volver' : 'Volver a las escenas'}
               onClick={panel ? onPanelClose : () => setUploading(false)}
-              className="pill-btn bg-black/[0.04] hover:bg-black/[0.08] dark:bg-black/[0.20] dark:hover:bg-black/[0.32]"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </button>
-            <h2 className="truncate text-center text-[16px] font-semibold text-neutral-900 dark:text-white">
+              size="md"
+              icon={<ArrowLeft className="h-4 w-4" />}
+              className="!h-11 !w-11 !p-0 rounded-full text-[color:var(--lg-muted)]"
+            />
+            <h2 className="truncate text-center text-[16px] font-semibold text-[color:var(--lg-foreground)]">
               {panel ? panel.title : 'Cargar escena'}
             </h2>
           </div>
@@ -568,7 +557,7 @@ const SidebarMobileSheet = ({
           <>
             {/* Header */}
             <div className="mb-3 px-1">
-              <span className="text-[10px] font-bold tracking-[0.15em] uppercase text-[#46464b] dark:text-white/85">
+              <span className="text-[10px] font-bold tracking-[0.15em] uppercase text-[color:var(--lg-muted)]">
                 Biblioteca de escenas
               </span>
             </div>
@@ -585,7 +574,7 @@ const SidebarMobileSheet = ({
                 />
               ))}
               {q && filteredModels.length === 0 && (
-                <div className="text-center py-8 text-[#46464b] dark:text-white/85 text-sm">
+                <div className="text-center py-8 text-[color:var(--lg-muted)] text-sm">
                   Ninguna escena coincide
                 </div>
               )}
@@ -594,24 +583,23 @@ const SidebarMobileSheet = ({
             {/* Upload button */}
             {uploader && (
               <div className="mt-4 mb-4">
-                <button
+                <Button
                   onClick={() => {
                     setUploading(true);
                     onSheetStateChange('half'); // the uploader (drop zone + URL) fits at half height
                   }}
-                  className="w-full flex items-center justify-center gap-2 h-12 rounded-full bg-black/[0.04] dark:bg-black/[0.20] border border-black/[0.06] dark:border-white/[0.14] text-[#46464b] dark:text-white/85 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-black/[0.14] hover:border-black/[0.10] dark:hover:border-white/[0.28] transition-all duration-150"
+                  size="lg"
+                  icon={<Upload className="w-4 h-4" />}
+                  className="w-full !h-11 rounded-full text-xs font-semibold tracking-wider uppercase text-[color:var(--lg-muted)] hover:text-[color:var(--lg-foreground)]"
                 >
-                  <Upload className="w-4 h-4" />
-                  <span className="text-xs font-semibold tracking-wider uppercase">
-                    Cargar escena
-                  </span>
-                </button>
+                  Cargar escena
+                </Button>
               </div>
             )}
           </>
         )}
       </div>
-    </div>
+    </Glass>
   );
 };
 

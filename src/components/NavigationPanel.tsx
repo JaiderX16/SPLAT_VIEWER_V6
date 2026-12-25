@@ -62,9 +62,9 @@ const SPEEDS = [
   { label: 'Rápida', value: 2 },
 ];
 
-const INSET = 'bg-black/[0.04] dark:bg-black/[0.20]';
-const LABEL = 'text-[11px] font-semibold uppercase tracking-[0.12em] text-[#46464b] dark:text-white/85';
-const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700 dark:focus-visible:outline-sky-200';
+const INSET = 'bg-[color:var(--lg-within)]';
+const LABEL = 'text-[11px] font-semibold uppercase tracking-[0.12em] text-[color:var(--lg-muted)]';
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--lg-fill)]';
 
 interface NavigationPanelProps {
   settings: NavigationSettings;
@@ -105,27 +105,27 @@ export default function NavigationPanel({ settings, onChange, onClose, embedded 
               // pad 8 + 40px circle r20 = 28
               className={`w-full flex items-center gap-3 p-2 pr-3 rounded-[28px] text-left border transition-colors duration-150 ${FOCUS} ${
                 active
-                  ? 'bg-black/[0.05] dark:bg-black/[0.20] border-black/[0.06] dark:border-white/[0.14]'
-                  : 'border-transparent hover:bg-black/[0.04] dark:hover:bg-black/[0.14]'
+                  ? 'bg-[color:var(--lg-selection)] border-[color:var(--lg-edge)]'
+                  : 'border-transparent hover:bg-[color:var(--lg-hover)]'
               }`}
             >
               <span
                 className={`size-10 shrink-0 rounded-full flex items-center justify-center ${
-                  active ? 'bg-black/[0.08] dark:bg-white/[0.10] text-neutral-900 dark:text-white' : `${INSET} text-[#46464b] dark:text-white/85`
+                  active ? 'bg-[color:var(--lg-within-active)] text-[color:var(--lg-foreground)]' : `${INSET} text-[color:var(--lg-muted)]`
                 }`}
               >
                 <Icon className="w-4 h-4" />
               </span>
               <span className="min-w-0">
-                <span className="flex items-center gap-2 text-sm font-medium text-neutral-900 dark:text-white">
+                <span className="flex items-center gap-2 text-sm font-medium text-[color:var(--lg-foreground)]">
                   {m.name}
                   {m.recommended && (
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${INSET} text-neutral-800 dark:text-white/85`}>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${INSET} text-[color:var(--lg-muted)]`}>
                       Inmersivo
                     </span>
                   )}
                 </span>
-                <span className="block mt-0.5 text-xs leading-snug text-[#46464b] dark:text-white/85">{m.description}</span>
+                <span className="block mt-0.5 text-xs leading-snug text-[color:var(--lg-muted)]">{m.description}</span>
               </span>
             </button>
           );
@@ -168,12 +168,12 @@ export default function NavigationPanel({ settings, onChange, onClose, embedded 
 
       {/* pad 12 (text only) + chip r4 ≈ 16 */}
       <div className={`mt-3 panel-inner p-3 ${INSET}`}>
-        <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-[#46464b] dark:text-white/85">Controles</span>
+        <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-[color:var(--lg-muted)]">Controles</span>
         <ul className="mt-2 space-y-1.5">
           {hints.map(([input, action]) => (
             <li key={input} className="flex items-baseline justify-between gap-3 text-xs">
-              <span className="font-mono font-medium text-neutral-900 dark:text-white whitespace-nowrap">{input}</span>
-              <span className="text-right text-[#46464b] dark:text-white/85">{action}</span>
+              <span className="font-mono font-medium text-[color:var(--lg-foreground)] whitespace-nowrap">{input}</span>
+              <span className="text-right text-[color:var(--lg-muted)]">{action}</span>
             </li>
           ))}
         </ul>
@@ -190,13 +190,13 @@ export default function NavigationPanel({ settings, onChange, onClose, embedded 
       className="absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass isolate rounded-[40px] p-3 w-[min(340px,calc(100vw-7rem))] max-h-[calc(100%-2rem)] overflow-y-auto"
     >
       <div className="flex items-center justify-between mb-2 pl-2">
-        <span className="flex items-center gap-2 text-sm font-semibold text-neutral-900 dark:text-white">
-          <Compass className="w-4 h-4 text-sky-900 dark:text-sky-100" />
+        <span className="flex items-center gap-2 text-sm font-semibold text-[color:var(--lg-foreground)]">
+          <Compass className="w-4 h-4 text-[color:var(--lg-fill)]" />
           Navegación
         </span>
         <button
           onClick={onClose}
-          className={`size-8 rounded-full inline-flex items-center justify-center text-[#46464b] dark:text-white/85 hover:text-neutral-900 dark:hover:text-white hover:bg-black/[0.06] dark:hover:bg-black/[0.14] transition-colors ${FOCUS}`}
+          className={`size-8 rounded-full inline-flex items-center justify-center text-[color:var(--lg-muted)] hover:text-[color:var(--lg-foreground)] hover:bg-[color:var(--lg-hover)] transition-colors ${FOCUS}`}
           title="Cerrar"
           aria-label="Cerrar navegación"
         >

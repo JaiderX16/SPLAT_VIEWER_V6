@@ -59,7 +59,6 @@ const MOVE_KEYS = new Set([
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 /** Arranca rápido y frena hasta pararse: para entradas que deben posarse en un encuadre. */
-const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 /**
  * Curva de 0 a 1 con pendiente `a` al empezar y `b` al terminar (Hermite cúbica; monótona si a² + b² ≤ 9).
  * Con b > 0 el movimiento llega a su fin todavía a esa velocidad, para seguir sin pausa.
@@ -69,6 +68,8 @@ const hermite = (a: number, b: number) => (t: number) => {
   return (-2 * t3 + 3 * t2) + a * (t3 - 2 * t2 + t) + b * (t3 - t2);
 };
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+/** La entrada (`introTo`) arranca a esta fracción de la elevación del encuadre: casi a ras, mirando de frente. */
+const INTRO_LOW = 0.26;
 
 /**
  * Camera controls: orbit around a pivot, or walk the scene in first person
@@ -332,16 +333,16 @@ export class OrbitControls {
   }
 
   /**
-   * Entrada cinematográfica que pasa exactamente por `position` mirando a `target`: parte desde
-   * `fromRadius`, un poco más desde arriba y `sweep` radianes antes. Distancia y altura se posan;
-   * el giro llega al encuadre a `endSpeed` rad/s para que el giro automático siga sin pausa.
-   * Cualquier gesto la corta.
+   * Entrada cinematográfica que pasa exactamente por `position` mirando a `target`: parte cerca y bajo
+   * (desde `fromRadius`, a una cuarta parte de la altura del encuadre) y `sweep` radianes antes, y
+   * orbita despacio mientras sube y se aleja. Distancia y altura se posan; el giro llega al encuadre a
+   * `endSpeed` rad/s para que el giro automático siga sin pausa. Cualquier gesto la corta.
    */
   introTo(target: Vec3, position: Vec3, fromRadius: number, sweep: number, durationMs: number, endSpeed = 0) {
     this.setPose(position, target);
     const toTheta = this.theta, toPhi = this.phi, toRadius = this.radius;
     const fromTheta = toTheta - sweep;
-    const fromPhi = this.clampPhi(toPhi - 0.3);
+    const fromPhi = this.clampPhi(Math.PI / 2 + (toPhi - Math.PI / 2) * INTRO_LOW);
     const from = this.clampRadius(fromRadius);
     this.autoRotate = false;
     this.fly = null;
@@ -359,9 +360,10 @@ export class OrbitControls {
       toPhi,
       fromRadius: from,
       toRadius,
-      ease: easeOutCubic,
+      // Ya en marcha al empezar (pendiente 1) y posándose al final, como un plano de grúa.
+      ease: hermite(1, 0),
       // Pendiente final = velocidad de reposo, en unidades de la curva (fracción del giro por duración).
-      easeTheta: hermite(2.4, Math.min(1.5, (endSpeed * durationMs) / 1000 / Math.max(sweep, 1e-3))),
+      easeTheta: hermite(1, Math.min(1.5, (endSpeed * durationMs) / 1000 / Math.max(sweep, 1e-3))),
     };
     this.dirty = true;
   }
@@ -543,7 +545,8 @@ export class OrbitControls {
 
     if (this.travel) {
       const tr = this.travel;
-      const t = Math.min((performance.now() - tr.start) / tr.duration, 1);
+      const elapsed = performance.now() - tr.start;
+      const t = Math.min(elapsed / tr.duration, 1);
       const e = (tr.ease ?? easeInOut)(t);
       const lerp = (a: number, b: number) => a + (b - a) * e;
       const eTheta = (tr.easeTheta ?? tr.ease ?? easeInOut)(t);
@@ -552,7 +555,20 @@ export class OrbitControls {
       this.radius = this.goalRadius = lerp(tr.fromRadius, tr.toRadius);
       this.target = [lerp(tr.fromTarget[0], tr.toTarget[0]), lerp(tr.fromTarget[1], tr.toTarget[1]), lerp(tr.fromTarget[2], tr.toTarget[2])];
       this.goalTarget = [...this.target];
-      if (t >= 1) this.travel = null;
+      if (t >= 1) {
+        this.travel = null;
+        if (this.autoRotate && dt > 0) {
+          // Hand over to auto-rotation already at speed: land where the spin has carried the camera since the end
+          // (this frame comes a little after it), with the goal as far ahead as the smoothing keeps it while
+          // spinning, so the orbit doesn't stall for a frame and then ramp up.
+          const w = (this.autoRotateSpeed * 2 * Math.PI) / 60;
+          const at = tr.toTheta + (w * (elapsed - tr.duration)) / 1000;
+          const v = w * dt;
+          const k = 1 - Math.exp(-this.smoothing * dt);
+          this.theta = at - v;
+          this.goalTheta = at + (v * (1 - k)) / k;
+        }
+      }
       this.dirty = true;
     }
   }

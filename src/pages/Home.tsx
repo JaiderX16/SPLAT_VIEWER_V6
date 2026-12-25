@@ -30,13 +30,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { SplatViewerToolbar, type SplatViewerToolbarSection } from 'glisse';
 import {
   Trash2,
   Eye,
   EyeOff,
   Info,
   Crosshair,
-  ChevronRight,
   Activity,
   SlidersHorizontal,
   Camera,
@@ -684,13 +684,142 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     benchmark: { title: 'Rendimiento', content: <BenchmarkDetails info={benchmarkInfo} embedded /> },
   };
 
+  const viewerToolSections: SplatViewerToolbarSection[] = [
+    [
+      {
+        id: 'theme',
+        label: theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro',
+        title: theme === 'dark' ? 'Modo claro' : 'Modo oscuro',
+        icon: theme === 'dark' ? <Sun strokeWidth={1.5} /> : <Moon strokeWidth={1.5} />,
+        onSelect: toggleTheme,
+      },
+      {
+        id: 'fullscreen',
+        label: isFullscreen || isFallbackFullscreen ? 'Salir de pantalla completa' : 'Poner en pantalla completa',
+        icon: isFullscreen || isFallbackFullscreen ? <Minimize /> : <Maximize />,
+        pressed: isFullscreen || isFallbackFullscreen,
+        onSelect: () => { void handleToggleFullscreen(); },
+      },
+      ...(vrSupported && hasScene
+        ? [{
+            id: 'vr',
+            label: isVRActive ? 'Salir del modo VR' : 'Entrar en modo VR',
+            icon: <Glasses />,
+            pressed: isVRActive,
+            onSelect: () => { void handleToggleVR(); },
+          }]
+        : []),
+      {
+        id: 'reset-camera',
+        label: 'Enfocar escena',
+        title: 'Enfocar escena (0)',
+        icon: <Crosshair />,
+        onSelect: handleResetCamera,
+      },
+      {
+        id: 'point-cloud',
+        label: 'Alternar modo puntos',
+        title: pointCloudMode ? 'Modo splats' : 'Modo puntos',
+        icon: pointCloudMode ? <Eye /> : <EyeOff />,
+        pressed: pointCloudMode,
+        onSelect: handleTogglePointCloud,
+      },
+      {
+        id: 'advanced',
+        label: 'Controles avanzados',
+        icon: <SlidersHorizontal />,
+        pressed: advancedOpen,
+        onSelect: () => (isMobile ? openMobilePanel('advanced') : setAdvancedOpen((value) => !value)),
+      },
+      ...(backend !== 'detecting'
+        ? [{
+            id: 'editor-view',
+            label: 'Modo editor',
+            title: 'Vista editor: cámara, frustum y minimapa (clic para navegar)',
+            icon: <Camera />,
+            pressed: editorView,
+            onSelect: () => {
+              const next = !editorView;
+              setEditorView(next);
+              viewerRef.current?.setEditorViewVisible(next);
+            },
+          }]
+        : []),
+    ],
+    [
+      ...(backend === 'webgpu'
+        ? [{
+            id: 'navigation',
+            label: 'Navegación',
+            title: 'Navegación (V cambia de modo)',
+            icon: <Compass />,
+            pressed: navigationOpen,
+            onSelect: () => {
+              if (isMobile) {
+                openMobilePanel('navigation');
+                return;
+              }
+              const next = !navigationOpen;
+              setNavigationOpen(next);
+              if (next) {
+                setBenchmarkVisible(false);
+                setInfoVisible(false);
+              }
+            },
+          }]
+        : []),
+      {
+        id: 'performance',
+        label: 'Rendimiento',
+        icon: <Activity />,
+        pressed: benchmarkVisible,
+        onSelect: () => {
+          const next = !benchmarkVisible;
+          setBenchmarkVisible(next);
+          if (next) {
+            setInfoVisible(false);
+            setNavigationOpen(false);
+          }
+        },
+      },
+      {
+        id: 'info',
+        label: 'Información de la escena',
+        title: 'Información',
+        icon: <Info />,
+        pressed: infoVisible,
+        onSelect: () => {
+          if (isMobile) {
+            openMobilePanel('info');
+            return;
+          }
+          const next = !infoVisible;
+          setInfoVisible(next);
+          if (next) {
+            setBenchmarkVisible(false);
+            setNavigationOpen(false);
+          }
+        },
+      },
+    ],
+    ...(hasScene
+      ? [[{
+          id: 'remove-scene',
+          label: 'Eliminar escena',
+          icon: <Trash2 />,
+          destructive: true,
+          onSelect: () => { void handleRemoveScene(); },
+        }]]
+      : []),
+  ];
+
   return (
-    <div ref={appRef} className={`msv${isFallbackFullscreen ? ' msv--fullscreen-fallback' : ''}`}>
+    <div ref={appRef} className={`msv${isFallbackFullscreen ? ' msv--fullscreen-fallback' : ''}`} data-theme={theme}>
 
       {showUI && (
         <>
           {/* ── Sidebar (desktop) ── */}
-          {!isMobile && sidebarOpen && (
+          {!isMobile && (
             <Sidebar
               models={DEMO_SCENES}
               activeId={activeScene}
@@ -701,7 +830,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
             />
           )}
 
-          {/* ── Sidebar Mobile Sheet: scenes, the uploader and the dock's panels ── */}
+          {/* ── Sidebar Mobile Sheet: scenes, uploader and dock panels ── */}
           {isMobile && (
             <SidebarMobileSheet
               sheetState={mobileSheetState}
@@ -718,22 +847,14 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
 
           {/* ── Uploader Dialog ── */}
           <Dialog open={showUploader} onOpenChange={setShowUploader}>
-            <DialogContent className="glass glass-strong panel isolate !rounded-[var(--ui-panel-radius)] text-neutral-900 dark:text-white max-w-2xl max-h-[90vh] overflow-y-auto p-6">
+            <DialogContent className="glass glass-strong panel isolate !rounded-[var(--ui-panel-radius)] text-[color:var(--lg-foreground)] max-w-2xl max-h-[90vh] overflow-y-auto p-6">
               <DialogHeader>
-                <DialogTitle className="text-neutral-900 dark:text-white font-semibold tracking-tight">Cargar escena</DialogTitle>
+                <DialogTitle className="text-[color:var(--lg-foreground)] font-semibold tracking-tight">Cargar escena</DialogTitle>
               </DialogHeader>
               <SceneUploader onLoadFile={handleLoadFile} onLoadURL={handleLoadURL} isLoading={isLoading} />
             </DialogContent>
           </Dialog>
 
-          {/* ── Open sidebar button (desktop only) ── */}
-          {!isMobile && !sidebarOpen && (
-            <div className="absolute top-6 left-6 z-[300] glass dock isolate">
-              <button onClick={() => setSidebarOpen(true)} className="pill-btn" title="Mostrar panel" aria-label="Mostrar panel">
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-          )}
         </>
       )}
 
@@ -771,173 +892,27 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
 
       {showUI && (
         <>
-          {/* ── Right-side dock ── */}
-          <nav
+          <SplatViewerToolbar
             id="viewer-tools"
+            panelId="viewer-tools-panel"
             aria-label="Herramientas del visor"
-            className="absolute top-4 right-4 md:top-6 md:right-6 z-[25000] glass dock flex-col items-center isolate"
-          >
-            <button
-              type="button"
-              className="pill-btn"
-              onClick={() => {
-                if (!toolsOpen) setMobileSheetState('idle');
-                setToolsOpen(!toolsOpen);
-              }}
-              title={toolsOpen ? 'Cerrar herramientas' : 'Mostrar herramientas'}
-              aria-label={toolsOpen ? 'Cerrar herramientas' : 'Mostrar herramientas'}
-              aria-controls="viewer-tools-panel"
-              aria-expanded={toolsOpen}
-            >
-              {toolsOpen ? <X className="w-4 h-4" /> : <Menu className="w-5 h-5" />}
-            </button>
-            <div
-              id="viewer-tools-panel"
-              className={`viewer-tools__panel${toolsOpen ? ' viewer-tools__panel--open' : ''}`}
-              aria-hidden={!toolsOpen}
-              inert={!toolsOpen}
-            >
-              <div className="dock-divider my-1" />
-            <button
-              className="pill-btn"
-              onClick={toggleTheme}
-              title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
-              aria-label={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" strokeWidth={1.5} /> : <Moon className="w-4 h-4" strokeWidth={1.5} />}
-            </button>
-            <button
-              className="pill-btn"
-              onClick={() => void handleToggleFullscreen()}
-              title={isFullscreen || isFallbackFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
-              aria-label={isFullscreen || isFallbackFullscreen ? 'Salir de pantalla completa' : 'Poner en pantalla completa'}
-              aria-pressed={isFullscreen || isFallbackFullscreen}
-            >
-              {isFullscreen || isFallbackFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            </button>
-            {vrSupported && hasScene && (
-              <button
-                className="pill-btn"
-                onClick={() => void handleToggleVR()}
-                title={isVRActive ? 'Salir del modo VR' : 'Entrar en modo VR'}
-                aria-label={isVRActive ? 'Salir del modo VR' : 'Entrar en modo VR'}
-                aria-pressed={isVRActive}
-              >
-                <Glasses className="w-4 h-4" />
-              </button>
-            )}
-            <button className="pill-btn" onClick={handleResetCamera} title="Enfocar escena (0)" aria-label="Enfocar escena">
-              <Crosshair className="w-4 h-4" />
-            </button>
-            <button
-              className="pill-btn"
-              onClick={handleTogglePointCloud}
-              title={pointCloudMode ? 'Modo splats' : 'Modo puntos'}
-              aria-label="Alternar modo puntos"
-              aria-pressed={pointCloudMode}
-            >
-              {pointCloudMode ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-            </button>
-            <button
-              className="pill-btn"
-              onClick={() => (isMobile ? openMobilePanel('advanced') : setAdvancedOpen((v) => !v))}
-              title="Controles avanzados"
-              aria-label="Controles avanzados"
-              aria-pressed={advancedOpen}
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-            </button>
-            {backend !== 'detecting' && (
-              <button
-                className="pill-btn"
-                onClick={() => {
-                  const next = !editorView;
-                  setEditorView(next);
-                  viewerRef.current?.setEditorViewVisible(next);
-                }}
-                title="Vista editor: cámara, frustum y minimapa (clic para navegar)"
-                aria-label="Modo editor"
-                aria-pressed={editorView}
-              >
-                <Camera className="w-4 h-4" />
-              </button>
-            )}
-
-            <div className="dock-divider my-1" />
-
-            {backend === 'webgpu' && (
-              <button
-                className="pill-btn"
-                onClick={() => {
-                  if (isMobile) {
-                    openMobilePanel('navigation');
-                    return;
-                  }
-                  const next = !navigationOpen;
-                  setNavigationOpen(next);
-                  if (next) {
-                    setBenchmarkVisible(false);
-                    setInfoVisible(false);
-                  }
-                }}
-                title="Navegación (V cambia de modo)"
-                aria-label="Navegación"
-                aria-pressed={navigationOpen}
-              >
-                <Compass className="w-4 h-4" />
-              </button>
-            )}
-            <button
-              className="pill-btn"
-              onClick={() => {
-                const next = !benchmarkVisible;
-                setBenchmarkVisible(next);
-                if (next) {
-                  setInfoVisible(false);
-                  setNavigationOpen(false);
-                }
-              }}
-              title="Rendimiento"
-              aria-label="Rendimiento"
-              aria-pressed={benchmarkVisible}
-            >
-              <Activity className="w-4 h-4" />
-            </button>
-            <button
-              className="pill-btn"
-              onClick={() => {
-                if (isMobile) {
-                  openMobilePanel('info');
-                  return;
-                }
-                const next = !infoVisible;
-                setInfoVisible(next);
-                if (next) {
-                  setBenchmarkVisible(false);
-                  setNavigationOpen(false);
-                }
-              }}
-              title="Información"
-              aria-label="Información de la escena"
-              aria-pressed={infoVisible}
-            >
-              <Info className="w-4 h-4" />
-            </button>
-
-            {hasScene && (
-              <>
-                <div className="dock-divider my-1" />
-                <button className="pill-btn pill-btn--danger" onClick={handleRemoveScene} title="Eliminar escena" aria-label="Eliminar escena">
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </>
-            )}
-            </div>
-          </nav>
+            className="absolute top-4 right-4 md:top-6 md:right-6 z-[25000] isolate"
+            direction="down"
+            open={toolsOpen}
+            onOpenChange={(open) => {
+              if (open) setMobileSheetState('idle');
+              setToolsOpen(open);
+            }}
+            openIcon={<Menu />}
+            closeIcon={<X />}
+            openLabel="Mostrar herramientas"
+            closeLabel="Cerrar herramientas"
+            items={viewerToolSections}
+          />
           {vrError && (
             <div
               role="alert"
-              className="absolute bottom-4 left-4 right-20 z-[25000] glass rounded-xl px-4 py-3 text-xs text-neutral-900 dark:text-white"
+              className="absolute bottom-4 left-4 right-20 z-[25000] glass rounded-xl px-4 py-3 text-xs text-[color:var(--lg-foreground)]"
             >
               {vrError}
             </div>
@@ -946,8 +921,8 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
           {/* ── Editor view frame: matches the GPU picture-in-picture rect (EDITOR_VIEW). Phones: bottom left, above
               the search pill and clear of the dock; desktop: bottom right ── */}
           {editorView && (
-            <div className="absolute bottom-[94px] left-4 w-[30%] h-[30%] min-w-[120px] min-h-[120px] pointer-events-none border border-cyan-600 dark:border-cyan-300/60 rounded-[4px] z-[200] md:bottom-3 md:left-auto md:right-3">
-              <span className="absolute -top-8 left-0 glass rounded-full px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-cyan-900 dark:text-cyan-200 whitespace-nowrap md:left-auto md:right-0">
+            <div className="absolute bottom-[94px] left-4 w-[30%] h-[30%] min-w-[120px] min-h-[120px] pointer-events-none border border-[color:var(--lg-fill)] rounded-[4px] z-[200] md:bottom-3 md:left-auto md:right-3">
+              <span className="absolute -top-8 left-0 glass rounded-full px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[color:var(--lg-fill)] whitespace-nowrap md:left-auto md:right-0">
                 Vista editor
                 {/* The how-to fits beside a desktop frame; on a phone it would run under the dock */}
                 {backend === 'webgpu' && <span className="hidden md:inline"> · arrastra para girar · clic para ir</span>}

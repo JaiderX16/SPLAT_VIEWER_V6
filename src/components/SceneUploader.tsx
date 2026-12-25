@@ -69,7 +69,7 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={`relative border-2 border-dashed rounded-2xl p-6 text-center transition-all duration-300 cursor-pointer
-          ${dragOver ? 'border-sky-700 dark:border-sky-200 bg-black/[0.05] dark:bg-black/[0.20] scale-[1.02]' : 'border-black/[0.10] dark:border-white/[0.18] bg-black/[0.04] dark:bg-black/[0.20] hover:border-black/[0.16] dark:hover:border-white/[0.28] hover:bg-black/[0.06] dark:hover:bg-black/[0.14]'}
+          ${dragOver ? 'border-[color:var(--lg-fill)] bg-[color:var(--lg-selection)] scale-[1.02]' : 'border-[color:var(--lg-surface-edge)] bg-[color:var(--lg-within)] hover:border-[color:var(--lg-edge)] hover:bg-[color:var(--lg-hover)]'}
         `}
       >
         <input
@@ -78,14 +78,14 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
           onChange={handleFileChange}
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
         />
-        <FileUp className="w-10 h-10 mx-auto mb-3 text-neutral-800 dark:text-white/85" />
-        <p className="text-neutral-800 dark:text-white font-medium mb-1">Suelta aquí un archivo .ply, .splat, .ksplat o .spz</p>
-        <p className="text-[#46464b] dark:text-white/85 text-sm">o pulsa para elegirlo</p>
+        <FileUp className="w-10 h-10 mx-auto mb-3 text-[color:var(--lg-muted)]" />
+        <p className="text-[color:var(--lg-foreground)] font-medium mb-1">Suelta aquí un archivo .ply, .splat, .ksplat o .spz</p>
+        <p className="text-[color:var(--lg-muted)] text-sm">o pulsa para elegirlo</p>
       </div>
 
       {/* URL Input */}
       <form onSubmit={handleURLSubmit} className="space-y-3">
-        <div className="flex items-center gap-2 text-neutral-800 dark:text-white/85">
+        <div className="flex items-center gap-2 text-[color:var(--lg-muted)]">
           <Globe className="w-4 h-4" />
           <span className="text-sm font-medium">Cargar desde URL</span>
         </div>
@@ -95,10 +95,10 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
             placeholder="https://example.com/scene.splat"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            className="flex-1 h-12 rounded-full px-5 bg-black/[0.04] dark:bg-black/[0.20] border-black/[0.10] dark:border-white/[0.18] text-neutral-900 dark:text-white placeholder:text-[#46464b] dark:placeholder:text-white/70"
+            className="flex-1 h-12 rounded-full px-5 bg-[color:var(--lg-field-glass)] border-[color:var(--lg-surface-edge)] text-[color:var(--lg-foreground)] placeholder:text-[color:var(--lg-placeholder)]"
             disabled={isLoading}
           />
-          <Button type="submit" disabled={isLoading || !url.trim()} className="h-12 rounded-full px-5 has-[>svg]:px-5 bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-black/85 dark:hover:bg-white/90">
+          <Button type="submit" disabled={isLoading || !url.trim()} className="h-12 rounded-full px-5 has-[>svg]:px-5 bg-[color:var(--lg-field-glass)] text-[color:var(--lg-foreground)] hover:bg-[color:var(--lg-field-glass-active)]">
             <Link className="w-4 h-4 mr-1" />
             Cargar
           </Button>

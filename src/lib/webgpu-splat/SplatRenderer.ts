@@ -74,22 +74,25 @@ const STREAMING_SORT_INTERVAL_MS = 120;
  * wave grows each dot into its Gaussian.
  */
 const REVEAL = {
-  POINTS_MS: 3000,
-  HOLD_MS: 150,
-  SPLATS_MS: 3500,
+  POINTS_MS: 4000,
+  HOLD_MS: 300,
+  SPLATS_MS: 5500,
   /**
    * Fade-in and dot-to-splat grow band widths, as fractions of the splat count: the waves
    * advance by splat count, not distance, so the dense core of a big scene doesn't flash by.
    */
   FADE_BAND: 0.04,
-  GROW_BAND: 0.15,
+  /** Narrow, so the splat front reads as a line between the revealed scene and the dots still ahead. */
+  GROW_BAND: 0.04,
   /** The splat wave lasts longer on heavier scenes (x sqrt(splats / reference), capped). */
   REFERENCE_SPLATS: 200_000,
-  MAX_SLOWDOWN: 1.6,
+  MAX_SLOWDOWN: 1.4,
   /** Auto-rotation eases from the intro speed to the resting speed after the reveal. */
   SLOWDOWN_MS: 3000,
 };
 const easeOutReveal = (t: number) => 1 - Math.pow(1 - Math.min(Math.max(t, 0), 1), 2.5);
+/** The splat wave starts and lands gently, so its front reads as one sweep across the scene. */
+const easeInOutReveal = (t: number) => { const x = Math.min(Math.max(t, 0), 1); return x * x * (3 - 2 * x); };
 /** View-projection change (max abs element delta) that triggers a re-sort. */
 const SORT_EPSILON = 1e-3;
 /** A press counts as a click (not a drag) under these thresholds; fingers jitter more than a mouse. */
@@ -100,8 +103,8 @@ const CLICK_MAX_MS = 500;
 const GROUND_PROBE_MS = 150;
 /** Entering interior from orbit lands this far (x scene scale) back from the pivot, facing it. */
 const STAND_BACK = 0.6;
-/** Cuánto gira la entrada hacia un encuadre guardado antes de posarse (135°). */
-const INTRO_SWEEP = Math.PI * 0.75;
+/** Cuánto orbita la entrada antes de posarse en el encuadre (60°): un giro decidido, no una vuelta. */
+const INTRO_SWEEP = (60 * Math.PI) / 180;
 /** Click-to-travel lands at this fraction of the distance to the clicked point. */
 const TRAVEL_DISTANCE_FACTOR = 0.45;
 const TRAVEL_MS = 900;
@@ -646,20 +649,25 @@ export class SplatRenderer {
     this.needsRender = true;
     // A front at fraction f has passed the f nearest splats; its band spans the splats just behind
     // it. Fronts run one band past the end so every splat fully crosses them.
-    const front = (t: number, band: number) => {
-      const f = easeOutReveal(t) * (1 + band);
+    const front = (t: number, band: number, ease = easeOutReveal) => {
+      const f = ease(t) * (1 + band);
       const radius = this.revealQuantile(r.quantiles, f);
       return [radius, Math.max(radius - this.revealQuantile(r.quantiles, f - band), 1e-4)];
     };
     // Once a front has passed the scene it goes to infinity so late or far splats aren't held back.
     const [pointR, fadeBand] = pointsT >= 1 ? [1e30, 1] : front(pointsT, REVEAL.FADE_BAND);
-    const [splatR, growBand] = r.splatsAt === null || now < r.splatsAt ? [-1, 1] : front(splatsT, REVEAL.GROW_BAND);
+    const [splatR, growBand] = r.splatsAt === null || now < r.splatsAt ? [-1, 1] : front(splatsT, REVEAL.GROW_BAND, easeInOutReveal);
     return [pointR, splatR, fadeBand, growBand];
   }
 
-  /** Distance from the origin within which `fraction` of the splats lie (interpolated; infinite past the end). */
+  /** Distance from the origin within which `fraction` of the splats lie (interpolated; extrapolated past the end). */
   private revealQuantile(quantiles: Float32Array, fraction: number) {
-    if (fraction >= 1) return fraction > 1 ? 1e30 : quantiles[REVEAL_QUANTILE_STEPS];
+    if (fraction >= 1) {
+      // Past the end the front keeps the last segment's pace instead of jumping away, so the outermost
+      // splats cross the band like the rest and the reveal lands without a pop.
+      const last = quantiles[REVEAL_QUANTILE_STEPS];
+      return last + (fraction - 1) * REVEAL_QUANTILE_STEPS * (last - quantiles[REVEAL_QUANTILE_STEPS - 1]);
+    }
     const x = Math.max(fraction, 0) * REVEAL_QUANTILE_STEPS;
     const i = Math.floor(x);
     return quantiles[i] + (quantiles[i + 1] - quantiles[i]) * (x - i);

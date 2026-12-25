@@ -182,6 +182,9 @@ export const INTRO = {
   END_DISTANCE: 2.6,
   SPEED_INTRO: 2.2,
   SPEED_SLOW: 0.8,
+  /** Entrada en órbita (WebGPU, exterior): su duración y la fracción de la distancia final desde la que parte. */
+  ORBIT_MS: 5000,
+  ORBIT_START: 0.52,
 };
 
 /**

@@ -21,7 +21,7 @@ export default function ProgressRing({
   value,
   children,
   label,
-  arcClassName = 'stroke-sky-700 dark:stroke-sky-300',
+  arcClassName = 'stroke-[color:var(--lg-fill)]',
   spinning = false,
 }: ProgressRingProps) {
   const share = Math.min(1, Math.max(0, value));
@@ -31,14 +31,14 @@ export default function ProgressRing({
       aria-label={label}
       aria-hidden={label ? undefined : true}
       title={label}
-      className="relative size-11 shrink-0 rounded-full bg-black/[0.04] dark:bg-black/[0.20]"
+      className="relative size-11 shrink-0 rounded-full bg-[color:var(--lg-within)]"
     >
       <svg
         viewBox="0 0 44 44"
         aria-hidden
         className={`absolute inset-0 -rotate-90 ${spinning ? 'animate-spin motion-reduce:animate-none' : ''}`}
       >
-        <circle cx="22" cy="22" r={R} fill="none" strokeWidth="3" className="stroke-black/[0.10] dark:stroke-white/[0.20]" />
+        <circle cx="22" cy="22" r={R} fill="none" strokeWidth="3" className="stroke-[color:var(--lg-rail)]" />
         {share > 0 && (
           <circle
             cx="22"

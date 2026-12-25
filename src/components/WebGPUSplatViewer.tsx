@@ -143,14 +143,17 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
             transform: { position: options.position, rotation: options.rotation, scale: options.scale },
             onProgress: (percent, label, status) => callbacks.current.onProgress?.(percent, label, status),
             // Start the cinematic entrance as soon as the first splats stream in.
-            // Exterior con encuadre: gira y se acerca hasta posarse justo en el encuadre guardado; luego
-            // sigue girando despacio desde ahí.
+            // Exterior (con encuadre o el de por defecto): parte cerca y bajo, y orbita despacio mientras
+            // sube y se aleja hasta posarse en el encuadre; luego sigue girando despacio desde ahí.
             // Interior con encuadre: sin vuelo ni giro, ya desde donde se quedará la cámara.
-            // Sin encuadre: la entrada de siempre, que sigue girando despacio.
             onFirstSplats: () => {
               const f = framingRef.current;
-              if (f && !f.eye) {
-                renderer.playFramedIntro(pose.position, pose.target, pose.startDistance, INTRO.DURATION_MS, Math.max(0, f.speed ?? INTRO.SPEED_SLOW));
+              if (!f?.eye) {
+                // Sin encuadre, `pose.position` es la posición inicial: la entrada se posa a `pose.distance` en esa dirección.
+                const d = pose.position.map((v, i) => v - pose.target[i]);
+                const k = pose.distance / (Math.hypot(d[0], d[1], d[2]) || 1);
+                const end: [number, number, number] = [pose.target[0] + d[0] * k, pose.target[1] + d[1] * k, pose.target[2] + d[2] * k];
+                renderer.playFramedIntro(end, pose.target, pose.distance * INTRO.ORBIT_START, INTRO.ORBIT_MS, Math.max(0, f?.speed ?? INTRO.SPEED_SLOW));
                 return;
               }
               renderer.playIntro(
@@ -159,8 +162,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
                 pose.startDistance,
                 pose.distance,
                 INTRO.DURATION_MS,
-                f?.eye ? 0 : INTRO.SPEED_INTRO,
-                f?.eye ? 0 : INTRO.SPEED_SLOW,
+                0,
+                0,
               );
             },
           });
