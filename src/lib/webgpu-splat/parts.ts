@@ -110,7 +110,7 @@ export function wantedLevel(levels: PartLevel[], current: number, pxPerUnit: num
   return level;
 }
 
-// ─── Writing (scripts/convert.ts) ─────────────────────────────────────────────
+// ─── Writing (convert.ts) ─────────────────────────────────────────────
 /** Splats `index[…]` of a scene. */
 function pick(s: SplatArrays, index: ArrayLike<number>): SplatArrays {
   const count = index.length;
@@ -139,7 +139,7 @@ function frontier(tree: LodTree, root: number, size: number) {
   return out;
 }
 
-export async function writeParts(scene: SplatArrays, radii: Float32Array, quantiles: number[]): Promise<Uint8Array> {
+export async function writeParts(scene: SplatArrays, radii: Float32Array, quantiles: number[], onProgress?: (done: number) => void): Promise<Uint8Array> {
   const { count, positions } = scene;
   const alphas = Uint8Array.from(scene.colors, (c) => c >>> 24);
   const voxels = buildVoxelGrid(positions, alphas, count);
@@ -179,6 +179,7 @@ export async function writeParts(scene: SplatArrays, radii: Float32Array, quanti
 
   const parts: PartsHeader['parts'] = [];
   for (const [p, root] of roots.entries()) {
+    onProgress?.(p / roots.length);
     const levels: PartLevel[] = [];
     for (const [l, nodes] of LEVEL_NODES.entries()) {
       const at = l === 0 ? coarse[p] : frontier(tree, root, nodes);

@@ -20,7 +20,8 @@ export interface LoadOptions {
 }
 
 /** Every upload loads with these; the viewer works out the format from the file name or URL (resolveFormat). */
-const defaultOptions: LoadOptions = {
+// eslint-disable-next-line react-refresh/only-export-components
+export const DEFAULT_LOAD_OPTIONS: LoadOptions = {
   splatAlphaRemovalThreshold: DEFAULT_ALPHA_THRESHOLD,
   progressiveLoad: true,
   position: [0, 0, 0],
@@ -35,12 +36,12 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
 
   const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) onLoadFile(file, defaultOptions);
+    if (file) onLoadFile(file, DEFAULT_LOAD_OPTIONS);
   }, [onLoadFile]);
 
   const handleURLSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
-    if (url.trim()) onLoadURL(url.trim(), defaultOptions);
+    if (url.trim()) onLoadURL(url.trim(), DEFAULT_LOAD_OPTIONS);
   }, [url, onLoadURL]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -57,7 +58,7 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) onLoadFile(file, defaultOptions);
+    if (file) onLoadFile(file, DEFAULT_LOAD_OPTIONS);
   }, [onLoadFile]);
 
   return (

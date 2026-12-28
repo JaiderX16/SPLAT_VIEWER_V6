@@ -178,7 +178,10 @@
       visibility 0s linear 280ms;
   }
   .viewer-tools__panel--open {
-    max-height: 600px;
+    /* Every button fits; on a short screen they scroll instead of being cut off. */
+    max-height: min(720px, calc(100dvh - 7rem));
+    overflow-y: auto;
+    scrollbar-width: none;
     margin-top: 0;
     opacity: 1;
     visibility: visible;
@@ -190,6 +193,11 @@
     .viewer-tools__panel {
       transition: none;
     }
+  }
+
+  /* On a short screen the buttons give up a little height; below that the dock scrolls. */
+  .viewer-tools__panel .pill-btn {
+    min-height: 40px;
   }
 
   .pill-btn {

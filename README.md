@@ -119,7 +119,9 @@ npx vgpu check src/lib/webgpu-splat/splat.wgsl --require-validation
 
 ## Lighter scenes
 
-`npm run convert` (Node 23.6+) turns a `.splat` or `.spz` into a lighter file; the original training output is not needed:
+In the viewer, the tools bar has **Convertir a .lods**: drop a `.splat` or `.spz`, then download the result or open it. It runs in the browser; the file is not uploaded.
+
+`npm run convert` (Node 23.6+) does the same from a terminal: it turns a `.splat` or `.spz` into a lighter file; the original training output is not needed:
 
 ```bash
 npm run convert -- scene.splat scene.lods   # in parts: for the web
