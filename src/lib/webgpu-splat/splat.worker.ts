@@ -26,6 +26,7 @@ import { buildLod, type LodTree } from './lod';
 import { distanceQuantiles, readRecords, RECORD_BYTES, splatRadius } from './records';
 import { decodeSpz, type SplatArrays } from './spz';
 import { PartsFile, wantedLevel, type PartsHeader } from './parts';
+import { Ranges } from './ranges';
 import { buildVoxelGrid, floorCutHeight, SURFACE_ALPHA } from './collision';
 import { FOOTPRINT, frustumTest, LOOSE_MARGIN, nodeReachesScreen, type FrustumParams } from './frustum';
 import { buildOcclusionGrid, nodeOccluded, occlusionMap, packOcclusion, type OcclusionGrid } from './occlusion';
@@ -104,12 +105,27 @@ let nodeBox = new Float32Array(0);
 /** End of the GPU splats sent (a whole block). */
 let gpuEnd = 0;
 /** A `.lods` scene: its parts as they are now. Null for whole files. */
-let streamed: { file: PartsFile; parts: Part[]; wanted: number[]; loading: number; loadedBytes: number; alphaThreshold: number; token: number } | null = null;
+let streamed: { file: PartsFile; parts: Part[]; wanted: number[]; loading: number; loadedBytes: number; alphaThreshold: number; token: number;
+  /** The coarsest level of every part, to go back to; part `i` is its splats `starts[i]`…`starts[i + 1]`. */
+  overview: SplatArrays; starts: number[];
+  /** GPU splats its parts may take before those out of view go back to their coarsest level. */
+  room: number;
+} | null = null;
+/** Where the parts are in the GPU's splats and in the walk's nodes. */
+let gpuRanges = new Ranges();
+let nodeRanges = new Ranges();
+/** GPU room of replaced parts: the list on screen may still draw them until the next one is sent. */
+let retired: [start: number, length: number][] = [];
+/** With this share of the room taken, only what is in view gets more detail. */
+const ROOM_AHEAD = 0.7;
 interface Part {
   level: number;
   /** The level it should be at for the camera (a download is under way when `busy`). */
   target: number;
   busy: boolean;
+  seen: boolean;
+  gpu: [start: number, length: number][];
+  nodes: [start: number, length: number];
   /** Its splats at the current level, for picking. */
   picks: PickSplats;
 }
@@ -263,6 +279,9 @@ function reset() {
   nodeCount = gpuEnd = 0;
   nodeBox = new Float32Array(0);
   streamed = null;
+  gpuRanges = new Ranges();
+  nodeRanges = new Ranges();
+  retired = [];
   nodeData = new Float32Array(0);
   nodeInts = new Int32Array(0);
   budgetPx = 0;
@@ -275,7 +294,7 @@ function reset() {
   openTo = new Uint8Array(0);
 }
 
-async function load(url: string, format: 'splat' | 'spz' | 'lods', alphaThreshold: number, transform: SceneTransform | undefined, token: number) {
+async function load({ url, format, alphaThreshold, transform, room }: Extract<MainToWorker, { type: 'load' }>, token: number) {
   abortController?.abort();
   abortController = new AbortController();
   reset();
@@ -283,7 +302,7 @@ async function load(url: string, format: 'splat' | 'spz' | 'lods', alphaThreshol
 
   if (format === 'lods') {
     if (affine) throw new Error('Las escenas por partes (.lods) no admiten posición, rotación ni escala');
-    await loadParts(url, alphaThreshold, token, abortController.signal);
+    await loadParts(url, alphaThreshold, room, token, abortController.signal);
     return;
   }
 
@@ -413,8 +432,8 @@ function inOrder(s: SplatArrays, index: Uint32Array): SplatArrays {
 
 /** Adds a LOD tree to what the walk reads; its splats start at GPU index `first`, its merged ones at `merged`. Returns its root. */
 function addTree(tree: LodTree, first: number, merged: number, coarse: boolean) {
-  const root = nodeCount;
-  nodeCount += tree.nodes;
+  const root = nodeRanges.take(tree.nodes);
+  nodeCount = nodeRanges.end;
   if (nodeBox.length < nodeCount * 6) {
     // Exact for a whole scene; with room to spare once parts keep coming.
     const room = root === 0 ? nodeCount : Math.ceil(nodeCount * 1.5);
@@ -446,13 +465,13 @@ function addTree(tree: LodTree, first: number, merged: number, coarse: boolean) 
     nodeInts[n + FIRST] = first + tree.first[k];
     nodeInts[n + STAND_IN] = merged + k;
   }
-  if (floorCut) cutNodes(floorCut, root);
+  if (floorCut) cutNodes(floorCut, root, root + tree.nodes);
   return root;
 }
 
-/** Lowest and highest centre of the nodes from `from` on, along the floor cut's up. */
-function cutNodes({ axis, sign }: { axis: number; sign: number }, from: number) {
-  for (let k = from; k < nodeCount; k++) {
+/** Lowest and highest centre of the nodes `from`…`to`, along the floor cut's up. */
+function cutNodes({ axis, sign }: { axis: number; sign: number }, from: number, to: number) {
+  for (let k = from; k < to; k++) {
     const lo = sign * nodeBox[k * 6 + axis], hi = sign * nodeBox[k * 6 + 3 + axis];
     nodeData[k * NODE + LOW] = Math.min(lo, hi);
     nodeData[k * NODE + HIGH] = Math.max(lo, hi);
@@ -460,7 +479,7 @@ function cutNodes({ axis, sign }: { axis: number; sign: number }, from: number) 
 }
 
 // ─── Scenes in parts (.lods) ──────────────────────────────────────────────────
-async function loadParts(url: string, alphaThreshold: number, token: number, signal: AbortSignal) {
+async function loadParts(url: string, alphaThreshold: number, room: number, token: number, signal: AbortSignal) {
   const file = await PartsFile.open(url, signal);
   const { header } = file;
   const totalBytes = header.overview[1] + (header.grid?.blob[1] ?? 0);
@@ -477,35 +496,68 @@ async function loadParts(url: string, alphaThreshold: number, token: number, sig
   positions = overview.positions;
   splatCount = overview.count;
   if (grid) post({ type: 'grid', grid: grid.voxels }, [grid.voxels.bits.buffer]);
-  streamed = { file, parts: [], wanted: [], loading: 0, loadedBytes: totalBytes, alphaThreshold, token };
-  let at = 0;
-  for (const { levels } of header.parts) {
-    const end = at + levels[0].count;
-    const { root, picks } = addPart({
-      count: end - at,
-      positions: overview.positions.subarray(at * 3, end * 3), scales: overview.scales.subarray(at * 3, end * 3),
-      quats: overview.quats.subarray(at, end), colors: overview.colors.subarray(at, end),
-    }, true);
+  streamed = { file, parts: [], wanted: [], loading: 0, loadedBytes: totalBytes, alphaThreshold, token, overview, starts: [0], room };
+  header.parts.forEach(({ levels }, i) => {
+    streamed!.starts.push(streamed!.starts[i] + levels[0].count);
+    const { root, ...part } = addPart(coarsest(i), true);
     roots.push(root);
-    streamed.parts.push({ level: 0, target: 0, busy: false, picks });
-    at = end;
-  }
+    streamed!.parts.push({ level: 0, target: 0, busy: false, seen: true, ...part });
+  });
   post({ type: 'done', count: header.splats, total: gpuEnd, revealQuantiles: Float32Array.from(header.quantiles) });
   runPendingSort();
 }
 
-/** Builds the tree of a part's splats and sends them to the GPU, after everything sent so far. */
+/** The splats of a part's coarsest level. */
+function coarsest(i: number): SplatArrays {
+  const { overview: o, starts } = streamed!, at = starts[i], end = starts[i + 1];
+  return {
+    count: end - at, positions: o.positions.subarray(at * 3, end * 3), scales: o.scales.subarray(at * 3, end * 3),
+    quats: o.quats.subarray(at, end), colors: o.colors.subarray(at, end),
+  };
+}
+
+/** Builds the tree of a part's splats and sends them to the GPU, where there is room. */
 function addPart(s: SplatArrays, coarse: boolean) {
   const own = Float32Array.from({ length: s.count }, (_, i) => splatRadius(s, i));
   const [origin, size] = sceneBox(s.positions, s.count);
   const tree = buildLod(s.positions, s.scales, s.quats, s.colors, own, s.count, origin, size);
   const sorted = inOrder(s, tree.perm);
-  const first = gpuEnd;
+  const place = (count: number): [number, number] => {
+    const length = Math.ceil(count / BLOCK_SPLATS) * BLOCK_SPLATS;
+    return [gpuRanges.take(length), length];
+  };
+  const gpu = [place(s.count), place(tree.nodes)];
+  const [[first], [merged]] = gpu;
   sendSplats(first, 0, s.count, sorted.positions, sorted.scales, sorted.quats, sorted.colors, false);
-  const merged = gpuEnd;
   sendSplats(merged, 0, tree.nodes, tree.mean, tree.scales, tree.quats, tree.colors, false);
   const picks: PickSplats = { count: s.count, positions: sorted.positions, alphas: Uint8Array.from(sorted.colors, (c) => c >>> 24) };
-  return { root: addTree(tree, first, merged, coarse), picks };
+  const root = addTree(tree, first, merged, coarse);
+  return { root, picks, gpu, nodes: [root, tree.nodes] as Part['nodes'] };
+}
+
+/** Puts a part at another level of detail; the room of the one it had can be used again. */
+function replacePart(i: number, level: number, splats: SplatArrays) {
+  const { parts, file } = streamed!, part = parts[i];
+  nodeRanges.give(...part.nodes); // only the walk reads them, and it starts from `roots`
+  retired.push(...part.gpu);
+  const { root, ...rest } = addPart(splats, level < file.header.parts[i].levels.length - 1);
+  roots[i] = root;
+  Object.assign(part, rest, { level, busy: false });
+}
+
+/** Over the room there is, parts out of view go back to their coarsest level, the least needed first (`need`). */
+function makeRoom(need: (i: number) => number) {
+  const { parts, room } = streamed!;
+  let used = gpuRanges.used;
+  if (used <= room) return;
+  const away = parts.flatMap((part, i) => (part.level > 0 && !part.busy && !part.seen ? [i] : [])).sort((a, b) => need(a) - need(b));
+  for (const i of away) {
+    if (used <= room * ROOM_AHEAD) break;
+    used -= parts[i].gpu.reduce((sum, [, length]) => sum + length, 0);
+    replacePart(i, 0, coarsest(i));
+    parts[i].target = 0;
+  }
+  if (away.length > 0) post({ type: 'detail', loadedBytes: streamed!.loadedBytes });
 }
 
 /**
@@ -515,7 +567,8 @@ function addPart(s: SplatArrays, coarse: boolean) {
  */
 function chooseParts(header: PartsHeader, viewProj: Float32Array, view: Float32Array, lod: LodParams, px: number, inView: (cx: number, cy: number, cw: number, half: number, radius: number) => boolean) {
   const scene = streamed!;
-  const priority = new Map<number, number>();
+  const priority = new Map<number, number>(), sizes: number[] = [];
+  const ahead = gpuRanges.used < scene.room * ROOM_AHEAD;
   const vp = viewProj;
   header.parts.forEach(({ center: [x, y, z], half, maxRadius, levels }, i) => {
     const part = scene.parts[i];
@@ -526,11 +579,14 @@ function chooseParts(header: PartsHeader, viewProj: Float32Array, view: Float32A
     const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12], cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
     const seen = inView(cx, cy, cw, half, maxRadius);
     const wanted = wantedLevel(levels, part.level, pxPerUnit, Math.max(px, 1));
-    part.target = seen ? wanted : Math.max(part.level, Math.min(wanted, levels.length - 2));
+    part.seen = seen;
+    part.target = seen ? wanted : ahead ? Math.max(part.level, Math.min(wanted, levels.length - 2)) : part.level;
+    sizes[i] = levels[0].radius * pxPerUnit;
     if (part.busy || part.target === part.level) return;
     priority.set(i, levels[part.level].radius * pxPerUnit + (seen ? 1e6 : 0));
   });
   scene.wanted = [...priority.keys()].sort((a, b) => priority.get(a)! - priority.get(b)!); // the most wanted last
+  makeRoom((i) => sizes[i]);
   downloadParts();
 }
 
@@ -538,6 +594,7 @@ function downloadParts() {
   const scene = streamed;
   while (scene && scene.loading < PART_DOWNLOADS && scene.wanted.length > 0) {
     const i = scene.wanted.pop()!;
+    if (!scene.parts[i].seen && gpuRanges.used >= scene.room * ROOM_AHEAD) continue;
     scene.loading++;
     scene.parts[i].busy = true;
     void refinePart(scene, i, scene.parts[i].target).finally(() => {
@@ -548,18 +605,14 @@ function downloadParts() {
 }
 
 async function refinePart(scene: NonNullable<typeof streamed>, i: number, level: number) {
-  const part = scene.parts[i], { levels } = scene.file.header.parts[i];
+  const { levels } = scene.file.header.parts[i];
   const blob = levels[level].blob!;
   const signal = abortController?.signal;
   for (let attempt = 0; signal; attempt++) {
     try {
       const splats = dropFaint(await decodeSpz(await scene.file.read(blob, signal, attempt > 0)), scene.alphaThreshold);
       if (scene.token !== loadToken) return;
-      const { root, picks } = addPart(splats, level < levels.length - 1);
-      roots[i] = root;
-      part.level = level;
-      part.picks = picks;
-      part.busy = false;
+      replacePart(i, level, splats);
       scene.loadedBytes += blob[1];
       post({ type: 'detail', loadedBytes: scene.loadedBytes });
       return;
@@ -616,7 +669,7 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
         ? known.height
         : floorCutHeight(positions, splatCount, cut.axis, cut.sign, cut.floor, cut.voxel);
       floorCut = { key, axis: cut.axis, sign: cut.sign, height };
-      cutNodes(floorCut, 0);
+      cutNodes(floorCut, 0, nodeCount);
     }
     cutHeight = floorCut.height;
   }
@@ -784,11 +837,11 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
       singleScratch[singles++] = nodeInts[(node & ~MERGED) * NODE + STAND_IN];
       continue;
     }
-    const first = nodeInts[node * NODE + FIRST];
-    if (first !== to) {
+    const first = nodeInts[node * NODE + FIRST], merges = (nodeInts[node * NODE + CHILDREN] & COARSE) !== 0;
+    if (first !== to || merges !== coarse) {
       flush();
       from = first;
-      coarse = (nodeInts[node * NODE + CHILDREN] & COARSE) !== 0;
+      coarse = merges;
     }
     to = first + nodeInts[node * NODE + SIZE];
   }
@@ -804,6 +857,9 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
     splats, trimmed: px > lod.minPx, sortMs: performance.now() - start, lodCulled: merged, offscreen, occluded, underground,
   }, occlusion ? [entries.buffer, occlusion.cells.buffer] : [entries.buffer]);
   if (streamed) {
+    // No list draws them from here on.
+    for (const range of retired) gpuRanges.give(...range);
+    retired = [];
     chooseParts(streamed.file.header, viewProj, view, lod, px, (cx, cy, cw, half, radius) =>
       !test || (nodeReachesScreen(cx, cy, cw, half, radius, test) && !(occ && nodeOccluded(occ, cx, cy, cw, half, radius))));
   }
@@ -845,7 +901,7 @@ ctx.onmessage = (event: MessageEvent<MainToWorker>) => {
   switch (msg.type) {
     case 'load': {
       const token = ++loadToken;
-      load(msg.url, msg.format, msg.alphaThreshold, msg.transform, token).catch((error: unknown) => {
+      load(msg, token).catch((error: unknown) => {
         if (token !== loadToken) return;
         if (error instanceof DOMException && error.name === 'AbortError') return;
         post({ type: 'error', message: error instanceof Error ? error.message : String(error) });

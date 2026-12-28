@@ -22,6 +22,8 @@ export type MainToWorker =
       /** Splats whose alpha (0–255) is below this are dropped at parse time. */
       alphaThreshold: number;
       transform?: SceneTransform;
+      /** GPU splats a scene in parts may take before parts out of view lose their detail. */
+      room: number;
     }
   | { type: 'abort' }
   | {

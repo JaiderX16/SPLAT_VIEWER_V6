@@ -49,21 +49,20 @@ struct VertexOut {
   @location(2) reveal: vec2f,
 }
 
-fn culled() -> VertexOut {
-  var out: VertexOut;
-  out.position = vec4f(0.0, 0.0, 2.0, 1.0); // outside the clip volume
-  out.color = vec4f(0.0);
-  out.uv = vec2f(0.0);
-  out.reveal = vec2f(0.0);
-  return out;
+/** A splat on the screen: centre, half-axes in pixels (per √2 σ) and what the reveal does to it. */
+struct Shape {
+  drawn: bool,
+  ndc: vec2f,
+  major: vec2f,
+  minor: vec2f,
+  color: vec4f,
+  // 0 = full Gaussian, 1 = solid dot.
+  dotMix: f32,
+  // Reveal fade-in.
+  visible: f32,
 }
 
-fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
-  let slot = instanceIndex * QUADS_PER_INSTANCE + (vertexIndex >> 2u);
-  if (slot >= drawArgs[5]) {
-    return culled(); // the rest of the last instance
-  }
-  let index = order[slot];
+fn project(index: u32) -> Shape {
   let w0 = splats[index * 5u];
   let w1 = splats[index * 5u + 1u];
   let w2 = splats[index * 5u + 2u];
@@ -77,7 +76,7 @@ fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
     let mainPos = camera.mainView * vec4f(center, 1.0);
     let mainClip = camera.mainProj * mainPos;
     if (mainPos.z > -0.05 || any(abs(mainClip.xy / mainClip.w) > vec2f(1.5))) {
-      return culled();
+      return Shape();
     }
   }
 
@@ -88,11 +87,11 @@ fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
   // Behind the eye: also applies to orthographic, whose volume would
   // otherwise include everything between the orbit pivot and the camera.
   if (viewPos.z > -0.05) {
-    return culled();
+    return Shape();
   }
   let ndc = clip.xy / clip.w;
   if (any(abs(ndc) > vec2f(1.5))) {
-    return culled();
+    return Shape();
   }
 
   let rgba = unpack4x8unorm(splats[index * 5u + 3u]);
@@ -104,7 +103,7 @@ fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
     let dist = length(center);
     visible = clamp((camera.reveal.x - dist) / camera.reveal.z, 0.0, 1.0);
     if (visible <= 0.0) {
-      return culled();
+      return Shape();
     }
     dotMix = 1.0 - clamp((camera.reveal.y - dist) / camera.reveal.w, 0.0, 1.0);
   }
@@ -163,7 +162,7 @@ fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
     let lambda1 = mid + radius;
     let lambda2 = mid - radius;
     if (lambda2 < 0.0) {
-      return culled();
+      return Shape();
     }
     let dv = vec2f(cb, lambda1 - ca);
     let dl = length(dv);
@@ -175,50 +174,45 @@ fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
     minor = mix(minor, vec2f(diag.y, -diag.x) * DOT_PX, dotMix);
   }
 
-  // Corners (-1,-1) (1,-1) (1,1) (-1,1), scaled to the visible half-size.
-  let c = vertexIndex & 3u;
-  let unit = vec2f(select(-1.0, 1.0, c == 1u || c == 2u), select(-1.0, 1.0, c >= 2u));
-  // ±2 covers the |uv|² ≤ 4 cutoff, but the fragment stage also drops α·e^-r² < 1/255: a faint splat ends at
-  // r² = ln(255 α), so its quad shrinks to that (+1 % for rounding). Same pixels, fewer fragments.
-  // Dots (point cloud, reveal) are drawn at up to full opacity and keep the whole quad.
-  // frustum.ts alphaExtent mirrors this for the worker's culling.
-  let extent = select(min(2.0, sqrt(max(log(255.0 * rgba.a), 0.0)) * 1.01 + 0.01), 2.0, camera.params.y > 0.5 || dotMix > 0.0);
-  let corner = unit * extent;
-  let offsetPx = corner.x * major + corner.y * minor;
+  return Shape(true, ndc, major, minor, rgba, dotMix, visible);
+}
 
-  var out: VertexOut;
-  out.position = vec4f(ndc + offsetPx * 2.0 / camera.viewport, 0.5, 1.0);
-  out.color = rgba;
-  out.uv = corner;
-  out.reveal = vec2f(select(dotMix, 1.0, camera.params.y > 0.5), visible);
-  return out;
+/** Corners (-1,-1) (1,-1) (1,1) (-1,1). */
+fn quadCorner(vertexIndex: u32) -> vec2f {
+  let c = vertexIndex & 3u;
+  return vec2f(select(-1.0, 1.0, c == 1u || c == 2u), select(-1.0, 1.0, c >= 2u));
+}
+
+/**
+ * Half-size of a splat's quad. ±2 covers the |uv|² ≤ 4 cutoff, but the fragment stage also drops α·e^-r² < 1/255: a
+ * faint splat ends at r² = ln(255 α), so its quad shrinks to that (+1 % for rounding). Same pixels, fewer fragments.
+ * frustum.ts alphaExtent mirrors this for the worker's culling.
+ */
+fn alphaExtent(alpha: f32) -> f32 {
+  return min(2.0, sqrt(max(log(255.0 * alpha), 0.0)) * 1.01 + 0.01);
 }
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> VertexOut {
-  return project(vertexIndex, instanceIndex);
-}
-
-// Whole Gaussians only: neither reveal nor point cloud, which is nearly always. The same pixels as
-// vs_main / fs_main, with one value less to interpolate and nothing to blend or discard.
-struct PlainOut {
-  @builtin(position) position: vec4f,
-  @location(0) color: vec4f,
-  @location(1) uv: vec2f,
-}
-
-@vertex
-fn vs_plain(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> PlainOut {
-  let v = project(vertexIndex, instanceIndex);
-  return PlainOut(v.position, v.color, v.uv);
-}
-
-@fragment
-fn fs_plain(in: PlainOut) -> @location(0) vec4f {
-  let r2 = dot(in.uv, in.uv);
-  let falloff = exp(-r2) * in.color.a;
-  let alpha = select(0.0, falloff, r2 <= 4.0 && falloff >= 1.0 / 255.0);
-  return vec4f(in.color.rgb * alpha, alpha);
+  var out: VertexOut;
+  out.position = vec4f(0.0, 0.0, 2.0, 1.0); // outside the clip volume
+  let slot = instanceIndex * QUADS_PER_INSTANCE + (vertexIndex >> 2u);
+  if (slot >= drawArgs[5]) {
+    return out; // the rest of the last instance
+  }
+  let s = project(order[slot]);
+  if (!s.drawn) {
+    return out;
+  }
+  // Dots (point cloud, reveal) are drawn at up to full opacity and keep the whole quad.
+  let dots = camera.params.y > 0.5;
+  let corner = quadCorner(vertexIndex) * select(alphaExtent(s.color.a), 2.0, dots || s.dotMix > 0.0);
+  let offsetPx = corner.x * s.major + corner.y * s.minor;
+  out.position = vec4f(s.ndc + offsetPx * 2.0 / camera.viewport, 0.5, 1.0);
+  out.color = s.color;
+  out.uv = corner;
+  out.reveal = vec2f(select(s.dotMix, 1.0, dots), s.visible);
+  return out;
 }
 
 @fragment

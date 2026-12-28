@@ -1,5 +1,5 @@
 import { draw, frameLoop, initFromDevice, sampler, storage, surface, target, timer } from 'vgpu';
-import type { Draw, Frame, FrameLoopHandle, Gpu, StorageBuffer, Surface, Target, TimerSpan } from 'vgpu';
+import type { Draw, Frame, FrameLoopHandle, FramePass, Gpu, StorageBuffer, Surface, Target, TimerSpan } from 'vgpu';
 import splatShader from './splat.wgsl';
 import helpersShader from './helpers.wgsl';
 import upscaleShader from './upscale.wgsl';
@@ -15,6 +15,7 @@ import { BLOCK_FLOATS, BLOCK_SPLATS, SPLAT_BYTES } from './pack';
 import { AdaptiveQuality } from './adaptive';
 import { createQuadGeometry, type QuadGeometry } from './quads';
 import { GpuSort, type CullStats } from './GpuSort';
+import { LAYERED_FORMAT, LayeredPass } from './LayeredPass';
 
 /**
  * LOD presets: merge size, the radius (px) under which a tree node's merged splat (lod.ts) is drawn instead of
@@ -169,10 +170,13 @@ export class SplatRenderer {
   private readonly device: GPUDevice;
   private readonly surf: Surface;
   private readonly splatDraw: Draw;
-  /** The same splats with neither reveal nor point cloud: a lighter shader. */
-  private readonly plainDraw: Draw;
+  /** Draws the splats when there is neither reveal nor point cloud: nearly always. */
+  private readonly layered: LayeredPass;
+  /** Take an offscreen frame to the canvas: at the same resolution, or enlarged. */
+  private readonly copyDraw: Draw;
   private readonly upscaleDraw: Draw;
-  /** Where a frame under full resolution is drawn, before `upscaleDraw` takes it to the canvas. */
+  /** Where `layered` draws, and where `splatDraw` does a frame under full resolution. */
+  private layeredTarget: Target | null = null;
   private lowTarget: Target | null = null;
   private readonly gridDraw: Draw;
   private readonly axesDraw: Draw;
@@ -272,6 +276,8 @@ export class SplatRenderer {
   /** Lowers resolution and splat budget while the camera moves, if the GPU cannot keep up. */
   private readonly adaptive: AdaptiveQuality;
   private readonly maxDpr: number;
+  /** Splats of a scene in parts kept on the GPU (protocol.ts `room`): phones close pages that take too much memory. */
+  private readonly partsRoom: number;
   /** Physical pixels per CSS pixel of the canvas. */
   private dpr = 1;
   /** Pixels the scene is drawn with: the canvas's, or fewer while adaptive quality lowers them. */
@@ -327,6 +333,7 @@ export class SplatRenderer {
     this.splatBudget = coarsePointer ? 300_000 : 1_000_000;
     // Splatting is fill-rate bound: cap DPR lower on phones/tablets.
     this.maxDpr = coarsePointer ? 1.5 : 2;
+    this.partsRoom = coarsePointer ? 2_000_000 : 8_000_000;
     this.adaptive = new AdaptiveQuality(device.features.has('timestamp-query'));
     // Sized by fitCanvas.
     this.surf = surface(gpu, canvas, { autoResize: false, alphaMode: 'opaque' });
@@ -351,15 +358,9 @@ export class SplatRenderer {
       instances: 0,
       blend: 'premultiplied',
     });
-    this.plainDraw = draw(gpu, {
-      label: 'splats-plain',
-      shader: splatShader,
-      entry: { vertex: 'vs_plain', fragment: 'fs_plain' },
-      geometry: this.quads,
-      instances: 0,
-      blend: 'premultiplied',
-    });
-    this.upscaleDraw = draw(gpu, { label: 'upscale', shader: upscaleShader, vertices: 3 });
+    this.layered = new LayeredPass(device, this.quads, drawArgs);
+    this.copyDraw = draw(gpu, { label: 'copy', shader: upscaleShader, entry: { fragment: 'fs_copy' }, vertices: 3, blend: 'premultiplied' });
+    this.upscaleDraw = draw(gpu, { label: 'upscale', shader: upscaleShader, entry: { fragment: 'fs_main' }, vertices: 3, blend: 'premultiplied' });
     this.upscaleDraw.set({ linear: sampler(gpu, { magFilter: 'linear', minFilter: 'linear' }) });
 
     this.gridDraw = draw(gpu, {
@@ -405,8 +406,7 @@ export class SplatRenderer {
       this.gpuSpan = gpuTimer.span('splats');
       gpuTimer.onResults((spans) => {
         if (spans.splats === undefined) return;
-        this.gpuMs = spans.splats;
-        this.adaptive.gpuTime(spans.splats + (this.gpuSortMs ?? 0), performance.now());
+        this.onSplatTime(spans.splats);
       });
     }
     gpu.onError((error) => options.onError?.(error instanceof Error ? error : new Error(String(error))));
@@ -418,7 +418,8 @@ export class SplatRenderer {
     if (this.loop) return;
     await Promise.all([
       this.splatDraw.compile(this.surf),
-      this.plainDraw.compile(this.surf),
+      this.layered.compile(),
+      this.copyDraw.compile(this.surf),
       this.upscaleDraw.compile(this.surf),
       this.gridDraw.compile(this.surf),
       this.axesDraw.compile(this.surf),
@@ -449,9 +450,10 @@ export class SplatRenderer {
     this.controls.detach();
     this.editor.dispose();
     this.splatDraw.dispose();
-    this.plainDraw.dispose();
+    this.layered.dispose();
+    this.copyDraw.dispose();
     this.upscaleDraw.dispose();
-    (this.lowTarget as { destroy?: () => void } | null)?.destroy?.();
+    for (const t of [this.layeredTarget, this.lowTarget]) (t as { destroy?: () => void } | null)?.destroy?.();
     this.setMotion(false);
     this.gridDraw.dispose();
     this.axesDraw.dispose();
@@ -476,6 +478,7 @@ export class SplatRenderer {
         format: options.format ?? 'splat',
         alphaThreshold: options.alphaThreshold ?? 1,
         transform: options.transform,
+        room: this.partsRoom,
       });
     });
   }
@@ -722,7 +725,7 @@ export class SplatRenderer {
       canvasWidth: w,
       canvasHeight: h,
       dpr: this.dpr * this.adaptive.scale.resolution,
-      gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.gpuSort.bytes) / (1024 * 1024),
+      gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.gpuSort.bytes + this.layered.bytes) / (1024 * 1024),
       streamedMB: this.downloadedBytes / (1024 * 1024),
       cameraPosition: this.controls.getPosition(),
       cameraTarget: this.controls.getTarget(),
@@ -825,20 +828,23 @@ export class SplatRenderer {
 
     const [w, h] = this.renderSize;
     const tanHalf = Math.tan((this.fovDeg * Math.PI) / 360);
-    const splatDraw = revealUniform || this.pointCloud ? this.splatDraw : this.plainDraw;
-    splatDraw.set({
-      camera: {
-        view: this.view,
-        proj: this.proj,
-        viewport: [w, h],
-        focal: [(this.proj[0] * w) / 2, (this.proj[5] * h) / 2],
-        params: [this.splatScale, this.pointCloud ? 1 : 0, this.ortho ? 1 : 0, tanHalf * Math.max(1, w / Math.max(h, 1))],
-        lod: [0, 0, 0, revealUniform ? 1 : 0],
-        reveal: revealUniform ?? [0, 0, 1, 1],
-        mainView: this.view, // unused here (lod.x = 0): only the editor view mirrors the main camera
-        mainProj: this.proj,
-      },
-    });
+    const clampTan = tanHalf * Math.max(1, w / Math.max(h, 1));
+    const layered = !revealUniform && !this.pointCloud && this.layered.fits(this.gpuSort.order);
+    if (!layered) {
+      this.splatDraw.set({
+        camera: {
+          view: this.view,
+          proj: this.proj,
+          viewport: [w, h],
+          focal: [(this.proj[0] * w) / 2, (this.proj[5] * h) / 2],
+          params: [this.splatScale, this.pointCloud ? 1 : 0, this.ortho ? 1 : 0, clampTan],
+          lod: [0, 0, 0, revealUniform ? 1 : 0],
+          reveal: revealUniform ?? [0, 0, 1, 1],
+          mainView: this.view, // unused here (lod.x = 0): only the editor view mirrors the main camera
+          mainProj: this.proj,
+        },
+      });
+    }
     // Dark grid lines on a light scene background, light lines on a dark one.
     const [cr, cg, cb] = this.clearColor;
     const lightScene = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb > 0.5 ? 1 : 0;
@@ -846,15 +852,35 @@ export class SplatRenderer {
     if (this.gridVisible) this.gridDraw.set({ helpers: helperParams });
     if (this.axesVisible) this.axesDraw.set({ helpers: helperParams });
 
-    const low = this.lowResolutionTarget();
-    frame.pass({ target: low ?? this.surf, clear: this.clearColor, timer: this.gpuSpan }, (pass) => {
+    const helpers = (pass: FramePass) => {
       if (this.gridVisible) pass.draw(this.gridDraw);
       if (this.axesVisible) pass.draw(this.axesDraw);
-      if (this.gpuSort.lanes > 0) pass.draw(splatDraw, { indirect: this.drawArgs });
-    });
-    if (low) {
-      this.upscaleDraw.set({ source: low.color });
-      frame.pass({ target: this.surf, clear: this.clearColor }, (pass) => pass.draw(this.upscaleDraw));
+    };
+    const reduced = this.adaptive.scale.resolution < 1;
+    const toCanvas = reduced ? this.upscaleDraw : this.copyDraw;
+    if (layered) {
+      const drawn = this.gpuSort.lanes > 0;
+      if (drawn) {
+        this.layeredTarget = this.fitTarget(this.layeredTarget, LAYERED_FORMAT);
+        this.layered.run(this.layeredTarget.color.gpu, {
+          view: this.view, proj: this.proj, size: this.renderSize, splatScale: this.splatScale, ortho: this.ortho, clampTan,
+        }, this.onSplatTime);
+        toCanvas.set({ source: this.layeredTarget.color });
+      }
+      frame.pass({ target: this.surf, clear: this.clearColor }, (pass) => {
+        helpers(pass);
+        if (drawn) pass.draw(toCanvas);
+      });
+    } else {
+      if (reduced) this.lowTarget = this.fitTarget(this.lowTarget, this.surf.format);
+      frame.pass({ target: reduced ? this.lowTarget! : this.surf, clear: this.clearColor, timer: this.gpuSpan }, (pass) => {
+        helpers(pass);
+        if (this.gpuSort.lanes > 0) pass.draw(this.splatDraw, { indirect: this.drawArgs });
+      });
+      if (reduced) {
+        toCanvas.set({ source: this.lowTarget!.color });
+        frame.pass({ target: this.surf, clear: this.clearColor }, (pass) => pass.draw(toCanvas));
+      }
     }
 
     if (this.editor.visible) {
@@ -881,20 +907,23 @@ export class SplatRenderer {
     }
   }
 
+  private onSplatTime = (ms: number) => {
+    this.gpuMs = ms;
+    this.adaptive.gpuTime(ms + (this.gpuSortMs ?? 0), performance.now());
+  };
+
   private setMotion(moving: boolean) {
     if (moving === this.inMotion) return;
     this.inMotion = moving;
     this.onMotion?.(moving);
   }
 
-  /** The offscreen target of a frame under full resolution; null when it is drawn straight to the canvas. */
-  private lowResolutionTarget(): Target | null {
+  /** `current`, or a new target, at the size the scene is drawn with. */
+  private fitTarget(current: Target | null, format: GPUTextureFormat): Target {
     const [w, h] = this.renderSize;
-    if (this.adaptive.scale.resolution === 1) return null;
-    this.lowTarget ??= target(this.gpu, { size: [w, h], format: this.surf.format, label: 'low-resolution' });
-    const [width, height] = this.lowTarget.size;
-    if (w !== width || h !== height) this.lowTarget.resize([w, h]);
-    return this.lowTarget;
+    if (!current) return target(this.gpu, { size: [w, h], format, label: 'splats-offscreen' });
+    if (current.size[0] !== w || current.size[1] !== h) current.resize([w, h]);
+    return current;
   }
 
   /** Sizes the canvas to its layout box, and the scene to the adaptive quality's resolution; true if the canvas changed. */
@@ -1371,7 +1400,8 @@ export class SplatRenderer {
 
   private bindSplats() {
     const { splatBuffer: splats, blockBuffer: blocks, drawArgs } = this;
-    for (const d of [this.splatDraw, this.plainDraw]) d.set({ splats, order: this.gpuSort.order, blocks, drawArgs });
+    this.splatDraw.set({ splats, order: this.gpuSort.order, blocks, drawArgs });
+    this.layered.bindScene(splats, this.gpuSort.order, blocks);
     this.editor.bindBuffers(splats, this.gpuSort.order, blocks, drawArgs);
   }
 
