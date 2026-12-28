@@ -131,8 +131,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         if (!ready) throw new Error('El visor aún no está listo');
         const renderer = await ready;
         const format = resolveFormat(options.format, path);
-        if (format !== 'splat' && format !== 'auto') {
-          throw new Error(`El renderizador WebGPU solo admite .splat (recibido: .${format})`);
+        if (format === 'ply' || format === 'ksplat') {
+          throw new Error(`El renderizador WebGPU solo admite .splat, .spz y .lods (recibido: .${format})`);
         }
 
         callbacks.current.onLoadStart?.();
@@ -141,6 +141,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         const pose = framingPose(framingRef.current);
         try {
           await renderer.load(path, {
+            format: format === 'auto' ? 'splat' : format,
             alphaThreshold: options.splatAlphaRemovalThreshold ?? DEFAULT_ALPHA_THRESHOLD,
             transform: { position: options.position, rotation: options.rotation, scale: options.scale },
             onProgress: (percent, label, status) => callbacks.current.onProgress?.(percent, label, status),
@@ -193,7 +194,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
           occlusionCulled: renderer.getHideUnseen() ? s.occluded : null,
           undergroundCulled: renderer.getCutUnderground() ? s.underground : null,
           noiseCulled: renderer.getHideNoise() ? s.noisy : null,
-          gpuMs: s.gpuMs,
+          gpuMs: s.gpuMs === null ? null : s.gpuMs + (s.gpuSortMs ?? 0),
           fps: s.fps,
           sortTimeMs: s.sortMs,
           drawCalls: s.drawCalls,
@@ -211,7 +212,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
       setPointCloudMode: (enabled) => rendererRef.current?.setPointCloud(enabled),
       setSplatScale: (scale) => rendererRef.current?.setSplatScale(scale),
       setActiveSphericalHarmonicsDegrees: () => {
-        // `.splat` files carry no spherical harmonics.
+        // `.splat` files carry no spherical harmonics, and those of `.spz` are not drawn.
       },
       resetCamera: () => {
         const controls = rendererRef.current?.controls;

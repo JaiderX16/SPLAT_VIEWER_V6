@@ -8,7 +8,8 @@ import { OrbitControls, type OrbitLimits } from './orbitControls';
 import { CollisionGrid } from './collision';
 import { LOOSE_MARGIN, type FrustumParams } from './frustum';
 import type { LodQuality, NavigationMode, NavigationSettings } from '../viewerHandle';
-import { REVEAL_QUANTILE_STEPS, type LodParams, type MainToWorker, type SceneTransform, type WorkerToMain } from './protocol';
+import type { LodParams, MainToWorker, SceneTransform, WorkerToMain } from './protocol';
+import { REVEAL_QUANTILE_STEPS } from './records';
 import { BLOCK_FLOATS, BLOCK_SPLATS, SPLAT_BYTES } from './pack';
 import { AdaptiveQuality } from './adaptive';
 import { createQuadGeometry, type QuadGeometry } from './quads';
@@ -31,6 +32,8 @@ export interface SplatRendererOptions {
 }
 
 export interface SplatLoadOptions {
+  /** 'splat' by default. */
+  format?: 'splat' | 'spz' | 'lods';
   alphaThreshold?: number;
   transform?: SceneTransform;
   /** status: 0 downloading, 1 processing, 2 done (same contract as GaussianSplats3D). */
@@ -64,6 +67,8 @@ export interface SplatRendererStats {
   canvasHeight: number;
   dpr: number;
   gpuBufferMB: number;
+  /** Downloaded so far of a scene in parts (.lods); 0 for whole files. */
+  streamedMB: number;
   cameraPosition: Vec3;
   cameraTarget: Vec3;
   cameraUp: Vec3;
@@ -204,6 +209,8 @@ export class SplatRenderer {
   private budgetTries = 0;
   /** In-view splats while streaming, before the budget thins them. */
   private candidates = 0;
+  /** Of a scene in parts, what has been downloaded so far. */
+  private downloadedBytes = 0;
   private cullDirty = true;
   private readonly lastCullViewProj = new Float32Array(16);
   private gpuSortMs: number | null = null;
@@ -437,6 +444,7 @@ export class SplatRenderer {
       this.post({
         type: 'load',
         url: new URL(url, window.location.href).href,
+        format: options.format ?? 'splat',
         alphaThreshold: options.alphaThreshold ?? 1,
         transform: options.transform,
       });
@@ -452,6 +460,7 @@ export class SplatRenderer {
     this.treeReady = false;
     this.walked = null;
     this.survival = 1;
+    this.downloadedBytes = 0;
     this.gpuSort.clear();
     this.dataSinceSort = false;
     this.reveal = null;
@@ -685,6 +694,7 @@ export class SplatRenderer {
       canvasHeight: h,
       dpr: this.dpr,
       gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.gpuSort.bytes) / (1024 * 1024),
+      streamedMB: this.downloadedBytes / (1024 * 1024),
       cameraPosition: this.controls.getPosition(),
       cameraTarget: this.controls.getTarget(),
       cameraUp: [...this.controls.up],
@@ -718,6 +728,14 @@ export class SplatRenderer {
     const [pointR, fadeBand] = pointsT >= 1 ? [1e30, 1] : front(pointsT, REVEAL.FADE_BAND);
     const [splatR, growBand] = r.splatsAt === null || now < r.splatsAt ? [-1, 1] : front(splatsT, REVEAL.GROW_BAND);
     return [pointR, splatR, fadeBand, growBand];
+  }
+
+  /** How the splats spread from the origin; `begin` starts the reveal if it is not under way. */
+  private setQuantiles(quantiles: Float32Array, begin: boolean) {
+    // Median splat distance from the origin: the scene's size for first-person speed and eye height.
+    this.controls.sceneScale = Math.max(quantiles[REVEAL_QUANTILE_STEPS / 2], 1e-3);
+    if (this.reveal) this.reveal.quantiles = quantiles;
+    else if (begin) this.reveal = { start: performance.now(), quantiles, loadedAt: null, splatsAt: null };
   }
 
   /** Distance from the origin within which `fraction` of the splats lie (interpolated; infinite past the end). */
@@ -1016,13 +1034,7 @@ export class SplatRenderer {
         // Scene splats carry the reveal quantiles; the LOD's merged ones (after them) do not.
         if (msg.revealQuantiles) {
           this.splatCount = Math.max(this.splatCount, msg.first + msg.count);
-          // Median splat distance from the origin: the scene's size for first-person speed and eye height.
-          this.controls.sceneScale = Math.max(msg.revealQuantiles[REVEAL_QUANTILE_STEPS / 2], 1e-3);
-        }
-        if (this.reveal && msg.revealQuantiles) {
-          this.reveal.quantiles = msg.revealQuantiles;
-        } else if (msg.first === 0 && msg.revealQuantiles) {
-          this.reveal = { start: performance.now(), quantiles: msg.revealQuantiles, loadedAt: null, splatsAt: null };
+          this.setQuantiles(msg.revealQuantiles, msg.first === 0);
         }
         const pending = this.pendingLoad;
         if (pending && !pending.firstSplatsSent) {
@@ -1036,6 +1048,7 @@ export class SplatRenderer {
         this.loadedCount = msg.total;
         this.shrinkToFit();
         this.treeReady = this.dataSinceSort = true;
+        if (msg.revealQuantiles) this.setQuantiles(msg.revealQuantiles, true);
         if (this.reveal) this.reveal.loadedAt = performance.now();
         const pending = this.pendingLoad;
         this.pendingLoad = null;
@@ -1043,6 +1056,10 @@ export class SplatRenderer {
         pending?.resolve();
         break;
       }
+      case 'detail':
+        this.downloadedBytes = msg.loadedBytes;
+        this.dataSinceSort = this.needsRender = true;
+        break;
       case 'sorted': {
         this.sortInFlight = false;
         if (this.sortGeneration === this.generation) {

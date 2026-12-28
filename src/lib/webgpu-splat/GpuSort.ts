@@ -33,7 +33,6 @@ export interface CullList {
   entries: Uint32Array;
   runs: number;
   singles: number;
-  mergedBase: number;
   giant: number;
   /** Floor cut: splats with sign × position[axis] under `height` go. */
   cut: { axis: number; sign: number; height: number } | null;
@@ -145,7 +144,7 @@ export class GpuSort {
   setAll(count: number) {
     const runs = Math.ceil(count / RUN);
     const entries = Uint32Array.from({ length: runs }, (_, i) => ((i * RUN) | ((Math.min(RUN, count - i * RUN) - 1) << 27)) >>> 0);
-    this.setList({ entries, runs, singles: 0, mergedBase: 0xffffffff, giant: Infinity, cut: null, occlusion: null });
+    this.setList({ entries, runs, singles: 0, giant: Infinity, cut: null, occlusion: null });
   }
 
   clear() {
@@ -245,7 +244,7 @@ export class GpuSort {
       f[40 + list.cut.axis] = list.cut.sign;
       f[43] = list.cut.height;
     }
-    u.set([this.lanes, list.runs, list.mergedBase, (v.tight ? 1 : 0) | (v.hideNoise ? 2 : 0) | (occ && v.tight ? 4 : 0)], 44);
+    u.set([this.lanes, list.runs, 0, (v.tight ? 1 : 0) | (v.hideNoise ? 2 : 0) | (occ && v.tight ? 4 : 0)], 44);
     f[48] = v.keep;
     if (occ) {
       f.set([occ.front, occ.nearest, occ.stretch], 49);

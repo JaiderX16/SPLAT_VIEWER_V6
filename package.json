@@ -19,6 +19,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "node --test \"src/lib/webgpu-splat/*.check.ts\"",
+    "convert": "node scripts/convert.ts",
     "preview": "vite preview",
     "build:lib": "vite build --mode lib",
     "dev:lib": "vite build --mode lib --watch",

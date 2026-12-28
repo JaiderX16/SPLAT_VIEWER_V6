@@ -484,11 +484,12 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   const loadScene = useCallback(async (url: string, options?: Partial<LoadOptions> & { framing?: CameraFraming }, nameHint = url) => {
     if (isLoading || backend === 'detecting') return; // no overlapping loads
 
-    // The WebGPU renderer handles .splat; other formats use the WebGL fallback.
+    // The WebGPU renderer handles .splat, .spz and .lods; other formats use the WebGL fallback.
     const format = resolveFormat(options?.format, nameHint);
     const wanted: RenderBackend =
-      webgpuAvailableRef.current && forcedBackend() !== 'webgl' && (format === 'splat' || format === 'auto')
-        && !vrSupportedRef.current
+      webgpuAvailableRef.current && forcedBackend() !== 'webgl' && format !== 'ply' && format !== 'ksplat'
+        // VR needs the WebGL viewer, which cannot read scenes in parts.
+        && (!vrSupportedRef.current || format === 'lods')
         ? 'webgpu'
         : 'webgl';
 

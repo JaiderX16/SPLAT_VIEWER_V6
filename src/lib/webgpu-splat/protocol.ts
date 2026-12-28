@@ -7,9 +7,6 @@ import type { VoxelGridData } from './collision';
 import type { FrustumParams } from './frustum';
 import type { CullList } from './GpuSort';
 
-/** Size of one record in the antimatter15 `.splat` format. */
-export const SPLAT_FILE_RECORD_BYTES = 32;
-
 export interface SceneTransform {
   position?: [number, number, number];
   /** Quaternion [x, y, z, w]. */
@@ -21,6 +18,7 @@ export type MainToWorker =
   | {
       type: 'load';
       url: string;
+      format: 'splat' | 'spz' | 'lods';
       /** Splats whose alpha (0–255) is below this are dropped at parse time. */
       alphaThreshold: number;
       transform?: SceneTransform;
@@ -68,8 +66,6 @@ export interface LodParams {
   cutBelow: { axis: number; sign: number; floor: number; voxel: number } | null;
 }
 
-export const REVEAL_QUANTILE_STEPS = 128;
-
 export type WorkerToMain =
   /** `capacity` is an upper bound (file size / 32) or 0 when unknown. */
   | { type: 'begin'; capacity: number }
@@ -82,7 +78,10 @@ export type WorkerToMain =
    */
   | { type: 'chunk'; first: number; count: number; data: Uint32Array; boxes: Float32Array; revealQuantiles?: Float32Array }
   /** `count` splats in the scene; `total` GPU splats with the merged ones. */
-  | { type: 'done'; count: number; total: number }
+  /** A scene in parts is done once its coarse version is in, and gives its `revealQuantiles` here. */
+  | { type: 'done'; count: number; total: number; revealQuantiles?: Float32Array }
+  /** More detail of a scene in parts is on the GPU: list again. */
+  | { type: 'detail'; loadedBytes: number }
   /** What to draw for a `sort` request: the GPU culls it splat by splat and sorts it (GpuSort.ts). */
   | {
       type: 'sorted';

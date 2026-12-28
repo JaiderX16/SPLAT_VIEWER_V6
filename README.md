@@ -1,6 +1,6 @@
 # MemorIA Splat Viewer
 
-A React + TypeScript viewer for 3D Gaussian Splatting scenes. `.splat` files render through a custom **WebGPU** renderer built on [vgpu](https://github.com/vercel-labs/vgpu); other formats, and browsers without WebGPU, fall back to [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D) (WebGL), loaded on demand.
+A React + TypeScript viewer for 3D Gaussian Splatting scenes. `.splat`, `.spz` and `.lods` files render through a custom **WebGPU** renderer built on [vgpu](https://github.com/vercel-labs/vgpu); other formats, and browsers without WebGPU, fall back to [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D) (WebGL), loaded on demand.
 
 ## Install
 
@@ -8,7 +8,7 @@ A React + TypeScript viewer for 3D Gaussian Splatting scenes. `.splat` files ren
 npm i @memoria-labs/splat-viewer
 ```
 
-Requires React 18+ and a browser with WebGPU for `.splat` files.
+Requires React 18+ and a browser with WebGPU for `.splat`, `.spz` and `.lods` files.
 
 ```jsx
 import { SplatViewer } from '@memoria-labs/splat-viewer';
@@ -47,7 +47,8 @@ optimizeDeps: {
 
 - **WebGPU renderer** — indexed quads (4 vertices per splat, batched 128 per instance), 20-byte packed splats (positions quantized per 256-splat block, half-float scales), on-demand rendering (an idle scene costs ~0 GPU).
 - **Progressive loading in a Web Worker** — the `.splat` file is streamed, parsed, and packed off the main thread; the first splats render while the rest downloads.
-- **Worker depth sort** — 16-bit counting sort; the order buffer ping-pongs between threads, so steady-state sorting allocates nothing.
+- **Scenes in parts (`.lods`)** — a blurry version of the whole scene shows first, then the detail of what the camera sees comes with HTTP range requests; see [Lighter scenes](#lighter-scenes).
+- **Culling and depth sort on the GPU** — the worker only walks the LOD tree and lists groups of splats; compute shaders drop each splat the camera doesn't see and radix-sort the rest for the current view, so the order never lags behind the camera.
 - **Hierarchical LOD** — an octree over the scene merges far splats smaller than 1–2 px into one splat that keeps their mass, center, color, and shape (presets: Alta / Media / Rápida, plus an optional splat budget per view).
 - **Hide what the camera can't see** — splats off screen or behind walls (a voxel occlusion grid) are skipped, per splat and per LOD node; scan noise (giant and needle splats) and what lies under the floor are hidden too (on by default, switchable).
 - **Adaptive quality** — while the camera moves, a GPU that can't keep up draws at a lower resolution, then with fewer splats; full quality returns as soon as it rests (on by default, switchable).
@@ -76,7 +77,10 @@ src/
     ├── editorOverlay.ts           Editor view for the WebGL backend
     └── webgpu-splat/
         ├── SplatRenderer.ts       vgpu device, buffers, frame loop, click navigation
-        ├── splat.worker.ts        Streaming parser, packer, sorter, ray picking
+        ├── splat.worker.ts        Streaming parser, packer, LOD walk, part downloads, ray picking
+        ├── GpuSort.ts             GPU culling and sort (cull.wgsl, radix.wgsl)
+        ├── records.ts, spz.ts     `.splat` and SPZ files
+        ├── parts.ts               Scenes in parts (`.lods`): reading and writing
         ├── quads.ts              Indexed quad batches
         ├── adaptive.ts           Quality while the camera moves
         ├── splat.wgsl             EWA splat rasterizer
@@ -112,6 +116,22 @@ Shaders are prepared at build time by the `@vgpu/wgsl` Vite plugin. Validate the
 ```bash
 npx vgpu check src/lib/webgpu-splat/splat.wgsl --require-validation
 ```
+
+## Lighter scenes
+
+`npm run convert` (Node 23.6+) turns a `.splat` or `.spz` into a lighter file; the original training output is not needed:
+
+```bash
+npm run convert -- scene.splat scene.lods   # in parts: for the web
+npm run convert -- scene.splat scene.spz    # one compressed file, readable by other viewers
+```
+
+| Scene | `.splat` | `.spz` | `.lods` | Needed for the first full view |
+|---|---|---|---|---|
+| Oficina (3.4 M splats) | 150 MB | 51 MB | 66 MB | 3.8 MB |
+| Lago Azul (1.6 M splats) | 50 MB | 26 MB | 31 MB | 2 MB |
+
+Splats fainter than alpha 8 (the viewer's own threshold) are left out; pass another minimum as a third argument. Upload the `.lods` anywhere that supports range requests (HuggingFace does); on a server without them it still works, but downloads whole. `.lods` needs WebGPU: the WebGL fallback can't read it. SPZ versions 2 and 3 are read, without spherical harmonics. SPZ rounds splat sizes to steps of 6 %, so a few splats can fall on the other side of the noise filter.
 
 ## Controls
 

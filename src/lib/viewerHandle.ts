@@ -8,7 +8,8 @@ export type RenderBackend = 'webgpu' | 'webgl';
 /** Named camera viewpoints, mirroring SuperSplat-style view presets. */
 export type CameraView = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'reset';
 
-export type SceneFormat = 'auto' | 'ply' | 'splat' | 'ksplat' | 'spz';
+/** `lods`: a scene in parts (npm run convert), only for the WebGPU renderer. */
+export type SceneFormat = 'auto' | 'ply' | 'splat' | 'ksplat' | 'spz' | 'lods';
 
 /**
  * How the user moves through the scene: orbit around it, or walk it in first
@@ -254,6 +255,6 @@ export function resolveFormat(format: SceneFormat | undefined, nameOrUrl: string
   if (format && format !== 'auto') return format;
   const clean = nameOrUrl.split(/[?#]/)[0].toLowerCase();
   const ext = clean.split('.').pop();
-  if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz') return ext;
+  if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz' || ext === 'lods') return ext;
   return 'auto';
 }

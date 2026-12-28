@@ -12,7 +12,7 @@ struct Cull {
   scale: vec4f,
   // Floor cut: splats with dot(xyz, position) under w go.
   cut: vec4f,
-  // Lanes, runs, first merged splat, FLAG_* bits.
+  // Lanes, runs, unused, FLAG_* bits.
   counts: vec4u,
   // x: share of the splats kept (streaming budget); y: OcclusionMap.front; z: nearest; w: stretch.
   misc: vec4f,
@@ -25,7 +25,8 @@ struct Cull {
 @group(0) @binding(0) var<uniform> cull: Cull;
 @group(0) @binding(1) var<storage, read> splats: array<u32>;
 @group(0) @binding(2) var<storage, read> blocks: array<vec4f>;
-// Runs of up to 16 consecutive splats, then single merged splats: first index | (length − 1) << 27.
+// Runs of up to 16 consecutive splats, then single merged splats: first index | (length − 1) << 27,
+// and bit 31 when they are merged splats themselves (never noise, never cut).
 @group(0) @binding(3) var<storage, read> entries: array<u32>;
 // Occluder depths: OcclusionMap.quad, then its pyramid levels.
 @group(0) @binding(4) var<storage, read> occ: array<f32>;
@@ -117,7 +118,7 @@ fn hash01(i: u32) -> f32 {
 }
 
 /** What becomes of splat `index`; writes its key when drawn. */
-fn judge(index: u32, lane: u32) -> u32 {
+fn judge(index: u32, lane: u32, merged: bool) -> u32 {
   let w0 = splats[index * 5u];
   let w1 = splats[index * 5u + 1u];
   let block = (index >> 8u) * 2u;
@@ -154,7 +155,7 @@ fn judge(index: u32, lane: u32) -> u32 {
       return OFFSCREEN;
     }
   }
-  if (index < cull.counts.z) {
+  if (!merged) {
     if ((flags & FLAG_NOISE) != 0u) {
       let longest = max(sigma.x, max(sigma.y, sigma.z));
       let middle = max(min(sigma.x, sigma.y), min(max(sigma.x, sigma.y), sigma.z));
@@ -189,11 +190,11 @@ fn cs_main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index)
     var fate = SKIPPED;
     if (lane < runLanes) {
       let entry = entries[lane / RUN];
-      if (lane % RUN <= (entry >> 27u)) {
-        fate = judge((entry & 0x7ffffffu) + lane % RUN, lane);
+      if (lane % RUN <= ((entry >> 27u) & 15u)) {
+        fate = judge((entry & 0x7ffffffu) + lane % RUN, lane, (entry >> 31u) != 0u);
       }
     } else {
-      fate = judge(entries[cull.counts.y + lane - runLanes], lane);
+      fate = judge(entries[cull.counts.y + lane - runLanes], lane, true);
     }
     if (fate != DRAWN) {
       keys[lane] = INVALID;

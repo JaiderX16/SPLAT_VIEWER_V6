@@ -2,7 +2,7 @@ import React, { useState, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Link, FileUp, Globe } from 'lucide-react';
-import { DEFAULT_ALPHA_THRESHOLD } from '@/lib/viewerHandle';
+import { DEFAULT_ALPHA_THRESHOLD, type SceneFormat } from '@/lib/viewerHandle';
 
 export interface SceneUploaderProps {
   onLoadFile: (file: File, options: LoadOptions) => void;
@@ -16,7 +16,7 @@ export interface LoadOptions {
   position: [number, number, number];
   rotation: [number, number, number, number];
   scale: [number, number, number];
-  format: 'auto' | 'ply' | 'splat' | 'ksplat' | 'spz';
+  format: SceneFormat;
 }
 
 /** Every upload loads with these; the viewer works out the format from the file name or URL (resolveFormat). */
@@ -74,12 +74,12 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
       >
         <input
           type="file"
-          accept=".ply,.splat,.ksplat,.spz"
+          accept=".ply,.splat,.ksplat,.spz,.lods"
           onChange={handleFileChange}
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
         />
         <FileUp className="w-10 h-10 mx-auto mb-3 text-neutral-800 dark:text-white/85" />
-        <p className="text-neutral-800 dark:text-white font-medium mb-1">Suelta aquí un archivo .ply, .splat, .ksplat o .spz</p>
+        <p className="text-neutral-800 dark:text-white font-medium mb-1">Suelta aquí un archivo .ply, .splat, .ksplat, .spz o .lods</p>
         <p className="text-[#46464b] dark:text-white/85 text-sm">o pulsa para elegirlo</p>
       </div>
 
