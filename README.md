@@ -45,11 +45,12 @@ optimizeDeps: {
 
 ## Features
 
-- **WebGPU renderer** — one instanced draw per frame, 20-byte packed splats (positions quantized per 256-splat block, half-float scales), on-demand rendering (an idle scene costs ~0 GPU).
+- **WebGPU renderer** — indexed quads (4 vertices per splat, batched 128 per instance), 20-byte packed splats (positions quantized per 256-splat block, half-float scales), on-demand rendering (an idle scene costs ~0 GPU).
 - **Progressive loading in a Web Worker** — the `.splat` file is streamed, parsed, and packed off the main thread; the first splats render while the rest downloads.
 - **Worker depth sort** — 16-bit counting sort; the order buffer ping-pongs between threads, so steady-state sorting allocates nothing.
 - **Hierarchical LOD** — an octree over the scene merges far splats smaller than 1–2 px into one splat that keeps their mass, center, color, and shape (presets: Alta / Media / Rápida, plus an optional splat budget per view).
 - **Hide what the camera can't see** — splats off screen or behind walls (a voxel occlusion grid) are skipped, per splat and per LOD node; scan noise (giant and needle splats) and what lies under the floor are hidden too (on by default, switchable).
+- **Adaptive quality** — while the camera moves, a GPU that can't keep up draws at a lower resolution, then with fewer splats; full quality returns as soon as it rests (on by default, switchable).
 - **Fluid camera** — damped orbit, pan, dolly, and pinch; cinematic intro with auto-orbit that stops on interaction.
 - **Interior navigation** — walk through the place at eye height, over furniture and never through walls; WASD, touch gestures, tap-to-go and gyroscope look (key `V` switches between orbit and interior).
 - **Cinematic reveal** — splats stream in as points and a wave grows them into the full scene, outward from the origin.
@@ -76,6 +77,8 @@ src/
     └── webgpu-splat/
         ├── SplatRenderer.ts       vgpu device, buffers, frame loop, click navigation
         ├── splat.worker.ts        Streaming parser, packer, sorter, ray picking
+        ├── quads.ts              Indexed quad batches
+        ├── adaptive.ts           Quality while the camera moves
         ├── splat.wgsl             EWA splat rasterizer
         ├── pack.ts                20-byte GPU splat format
         ├── lod.ts                 LOD octree and merged splats

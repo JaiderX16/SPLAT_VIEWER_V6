@@ -10,6 +10,8 @@ import { LOOSE_MARGIN, type FrustumParams } from './frustum';
 import type { LodQuality, NavigationMode, NavigationSettings } from '../viewerHandle';
 import { REVEAL_QUANTILE_STEPS, type LodParams, type MainToWorker, type SceneTransform, type WorkerToMain } from './protocol';
 import { BLOCK_FLOATS, BLOCK_SPLATS, SPLAT_BYTES } from './pack';
+import { AdaptiveQuality } from './adaptive';
+import { createQuadGeometry, drawSplats, type QuadGeometry } from './quads';
 
 /**
  * LOD presets: merge size, the radius (px) under which a tree node's merged splat (lod.ts) is drawn instead of
@@ -92,6 +94,8 @@ const REVEAL = {
 const easeOutReveal = (t: number) => 1 - Math.pow(1 - Math.min(Math.max(t, 0), 1), 2.5);
 /** View-projection change (max abs element delta) that triggers a re-sort. */
 const SORT_EPSILON = 1e-3;
+/** Slowest camera motion adaptive quality treats as such: radians, or scene sizes, per second. */
+const VISIBLE_MOTION = 0.01;
 /** A press counts as a click (not a drag) under these thresholds; fingers jitter more than a mouse. */
 const CLICK_MAX_MOVE_PX = 5;
 const TAP_MAX_MOVE_PX = 10;
@@ -140,7 +144,7 @@ function hexToClear(hex: string): [number, number, number, number] {
  * chunks stream in with `queue.writeBuffer` at an offset and the buffers grow
  * geometrically without re-uploading from the CPU (`copyBufferToBuffer`).
  *
- * Frame cost: a single instanced draw (6 vertices × visible splats). The frame
+ * Frame cost: one indexed draw (4 vertices × visible splats, see quads.ts). The frame
  * loop renders on demand — when the camera, data, sort or settings change —
  * so an idle scene costs ~0 GPU.
  */
@@ -170,6 +174,7 @@ export class SplatRenderer {
   private pickId = 0;
   private readonly pendingPicks = new Map<number, (point: Vec3 | null) => void>();
 
+  private readonly quads: QuadGeometry;
   private splatBuffer: GPUBuffer;
   private blockBuffer: GPUBuffer;
   private orderBuffer: GPUBuffer;
@@ -213,6 +218,8 @@ export class SplatRenderer {
   private readonly view = new Float32Array(16);
   private readonly proj = new Float32Array(16);
   private readonly viewProj = new Float32Array(16);
+  /** The view of the previous tick. */
+  private readonly lastView = new Float32Array(16);
 
   private needsRender = true;
   private lastTick = performance.now();
@@ -223,6 +230,11 @@ export class SplatRenderer {
   /** GPU time of the splat pass (timestamp queries), when the device has them. */
   private gpuSpan: TimerSpan | undefined;
   private gpuMs: number | null = null;
+  /** Lowers resolution and splat budget while the camera moves, if the GPU cannot keep up. */
+  private readonly adaptive: AdaptiveQuality;
+  private readonly maxDpr: number;
+  /** Physical pixels per CSS pixel of the canvas right now (adaptive quality included). */
+  private dpr = 1;
   private frameMs = 0;
 
   private fovDeg: number;
@@ -272,7 +284,11 @@ export class SplatRenderer {
     const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     this.splatBudget = coarsePointer ? 300_000 : 1_000_000;
     // Splatting is fill-rate bound: cap DPR lower on phones/tablets.
-    this.surf = surface(gpu, canvas, { dpr: [1, coarsePointer ? 1.5 : 2], alphaMode: 'opaque' });
+    this.maxDpr = coarsePointer ? 1.5 : 2;
+    this.adaptive = new AdaptiveQuality(device.features.has('timestamp-query'));
+    // Sized by fitCanvas, whose resolution follows the adaptive quality.
+    this.surf = surface(gpu, canvas, { autoResize: false, alphaMode: 'opaque' });
+    this.fitCanvas();
     this.surf.onResize(() => {
       this.needsRender = true;
     });
@@ -281,10 +297,11 @@ export class SplatRenderer {
     this.blockBuffer = this.createBuffer('blocks', BLOCK_FLOATS * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.orderBuffer = this.createBuffer('order', 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
 
+    this.quads = createQuadGeometry(device);
     this.splatDraw = draw(gpu, {
       label: 'splats',
       shader: splatShader,
-      vertices: 6,
+      geometry: this.quads,
       instances: 0,
       blend: 'premultiplied',
     });
@@ -305,7 +322,7 @@ export class SplatRenderer {
       blend: 'premultiplied',
     });
 
-    this.editor = new EditorView(gpu, options.up);
+    this.editor = new EditorView(gpu, options.up, this.quads);
     this.editor.bindBuffers(this.splatBuffer, this.orderBuffer, this.blockBuffer);
 
     // Click navigation listens in the capture phase and is registered before
@@ -332,7 +349,9 @@ export class SplatRenderer {
       const gpuTimer = timer(gpu);
       this.gpuSpan = gpuTimer.span('splats');
       gpuTimer.onResults((spans) => {
-        if (spans.splats !== undefined) this.gpuMs = spans.splats;
+        if (spans.splats === undefined) return;
+        this.gpuMs = spans.splats;
+        this.adaptive.gpuTime(spans.splats, performance.now());
       });
     }
     gpu.onError((error) => options.onError?.(error instanceof Error ? error : new Error(String(error))));
@@ -378,6 +397,7 @@ export class SplatRenderer {
     this.splatBuffer.destroy();
     this.blockBuffer.destroy();
     this.orderBuffer.destroy();
+    this.quads.indexBuffer.destroy();
     // initFromDevice never destroys a borrowed device; we created it.
     this.device.destroy();
   }
@@ -534,6 +554,17 @@ export class SplatRenderer {
     return this.cutUnderground;
   }
 
+  /** Lower resolution and splat budget while the camera moves, only if the GPU cannot keep up. */
+  setAdaptiveQuality(enabled: boolean) {
+    this.adaptive.enabled = enabled;
+    this.forceSort = true;
+    this.needsRender = true;
+  }
+
+  getAdaptiveQuality() {
+    return this.adaptive.enabled;
+  }
+
   getLodQuality() {
     return this.lodQuality;
   }
@@ -620,7 +651,7 @@ export class SplatRenderer {
         (this.editor.visible ? 4 + (this.visibleCount > 0 ? 1 : 0) : 0),
       canvasWidth: w,
       canvasHeight: h,
-      dpr: this.surf.dpr,
+      dpr: this.dpr,
       gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.orderBuffer.size) / (1024 * 1024),
       cameraPosition: this.controls.getPosition(),
       cameraTarget: this.controls.getTarget(),
@@ -692,6 +723,11 @@ export class SplatRenderer {
     this.updateIntroSlowdown(now);
 
     this.updateMatrices();
+    const quality = this.adaptive.scale;
+    this.adaptive.frame(now, this.viewMoving(dt) || this.controls.autoRotate || revealUniform !== null);
+    // Both the budget and the LOD's merge size (in pixels) change with it.
+    if (this.adaptive.scale !== quality) this.forceSort = true;
+    if (this.fitCanvas()) this.updateMatrices(); // rounding moves the aspect a hair
     this.maybeSort(now);
 
     if (!moved && !this.needsRender) {
@@ -731,7 +767,7 @@ export class SplatRenderer {
     frame.pass({ target: this.surf, clear: this.clearColor, timer: this.gpuSpan }, (pass) => {
       if (this.gridVisible) pass.draw(this.gridDraw);
       if (this.axesVisible) pass.draw(this.axesDraw);
-      if (this.visibleCount > 0) pass.draw(this.splatDraw, { instances: this.visibleCount });
+      if (this.visibleCount > 0) drawSplats(pass, this.splatDraw, this.visibleCount);
     });
 
     if (this.editor.visible) {
@@ -756,6 +792,28 @@ export class SplatRenderer {
       this.framesThisSecond = 0;
       this.fpsWindowStart = now;
     }
+  }
+
+  /** Sizes the canvas to its layout box, at the adaptive quality's resolution; true if it changed. */
+  private fitCanvas(): boolean {
+    this.dpr = Math.min(this.maxDpr, Math.max(1, window.devicePixelRatio || 1)) * this.adaptive.scale.resolution;
+    const w = Math.max(1, Math.round(this.canvas.clientWidth * this.dpr));
+    const h = Math.max(1, Math.round(this.canvas.clientHeight * this.dpr));
+    const [width, height] = this.surf.size;
+    if (w === width && h === height) return false;
+    this.surf.resize([w, h]);
+    return true;
+  }
+
+  /** Whether the view moves enough to notice: the damped controls keep creeping for about a second after a gesture. */
+  private viewMoving(dt: number): boolean {
+    const size = Math.max(Math.min(this.controls.distance, this.controls.sceneScale), 1e-3);
+    let change = 0;
+    for (let i = 0; i < 15; i++) {
+      change = Math.max(change, Math.abs(this.view[i] - this.lastView[i]) / (i < 12 ? 1 : size));
+    }
+    this.lastView.set(this.view);
+    return change > VISIBLE_MOTION * Math.max(dt, 1e-3);
   }
 
   private updateMatrices() {
@@ -796,7 +854,7 @@ export class SplatRenderer {
       ortho: this.ortho,
       // Point-cloud dots have a fixed size, so merging would only lose points.
       minPx: this.pointCloud ? 0 : LOD_MERGE_PX[this.lodQuality],
-      budget: this.splatBudget,
+      budget: Math.round(this.splatBudget * this.adaptive.scale.budget), // 0 stays 0: no limit
       hideNoise: this.hideNoise,
       cutBelow: this.floorCut(),
     };
@@ -940,7 +998,7 @@ export class SplatRenderer {
 
   private editorRect(): PixelRect {
     const [w, h] = this.surf.size;
-    return this.editor.rect(w, h, this.surf.dpr);
+    return this.editor.rect(w, h, this.dpr);
   }
 
   /** CSS client coordinates -> physical canvas pixels. */

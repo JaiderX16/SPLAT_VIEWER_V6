@@ -149,6 +149,9 @@ export interface SplatViewerHandle {
   /** Quitar lo que hay bajo el suelo de la escena (ruido del escaneo); ausente si el backend no lo admite. */
   setCutUnderground?: (enabled: boolean) => void;
   getCutUnderground?: () => boolean;
+  /** Bajar resolución y splats al mover la cámara, solo si la GPU no da abasto; ausente si el backend no lo admite. */
+  setAdaptiveQuality?: (enabled: boolean) => void;
+  getAdaptiveQuality?: () => boolean;
 }
 
 export interface SplatViewerProps {
