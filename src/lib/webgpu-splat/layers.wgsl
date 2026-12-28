@@ -65,9 +65,20 @@ fn cs_project(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(2) var<storage, read> layers: Layers;
 @group(1) @binding(0) var<uniform> layer: vec4u;
 
+/** Where a splat gets fainter than this it is not drawn: a step of 8 bits more than in splat.wgsl, over far fewer pixels. */
+const FAINT: f32 = 2.0 / 255.0;
+
+/** Half-size of the quad: up to where the splat is FAINT (see alphaExtent in splat.wgsl). */
+fn drawnExtent(alpha: f32) -> f32 {
+  return min(2.0, sqrt(max(log(alpha / FAINT), 0.0)) * 1.01 + 0.01);
+}
+
+// HalfColor (LayeredPass.ts) is half precision where the GPU has it: less to carry to each pixel. The falloff stays in
+// full precision, or the rounding of hundreds of splats would brighten the image. Not @interpolate(flat): on Apple
+// GPUs it takes twice as long.
 struct LayerOut {
   @builtin(position) position: vec4f,
-  @location(0) color: vec4f,
+  @location(0) color: HalfColor,
   @location(1) uv: vec2f,
 }
 
@@ -83,8 +94,9 @@ fn vs_layer(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) in
   if (s.color == 0u) {
     return out;
   }
-  out.color = unpack4x8unorm(s.color);
-  out.uv = quadCorner(vertexIndex) * alphaExtent(out.color.a);
+  let color = unpack4x8unorm(s.color);
+  out.color = HalfColor(color);
+  out.uv = quadCorner(vertexIndex) * drawnExtent(color.a);
   let offset = out.uv.x * unpack2x16float(s.major) + out.uv.y * unpack2x16float(s.minor);
   out.position = vec4f(s.ndc + offset * 2.0 / screen.xy, 0.5, 1.0);
   return out;
@@ -93,9 +105,10 @@ fn vs_layer(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) in
 @fragment
 fn fs_layer(in: LayerOut) -> @location(0) vec4f {
   let r2 = dot(in.uv, in.uv);
-  let falloff = exp(-r2) * in.color.a;
-  let alpha = select(0.0, falloff, r2 <= 4.0 && falloff >= 1.0 / 255.0);
-  return vec4f(in.color.rgb * alpha, alpha);
+  let color = vec4f(in.color);
+  let falloff = exp(-r2) * color.a;
+  let alpha = select(0.0, falloff, r2 <= 4.0 && falloff >= FAINT);
+  return vec4f(color.rgb * alpha, alpha);
 }
 
 // ─── Closing opaque pixels: a depth of 0 there, which no splat (at 0.5) passes ───

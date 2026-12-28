@@ -309,8 +309,8 @@ export class SplatRenderer {
     // 256 MB buffer) cap scenes at ~4M splats.
     const device = await adapter.requestDevice({
       label: 'splat-viewer',
-      // Optional: GPU time of the splat pass for the benchmark panel.
-      requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+      // Optional: GPU time of the splat pass (benchmark panel, adaptive quality), and lighter shaders (LayeredPass.ts).
+      requiredFeatures: (['timestamp-query', 'shader-f16'] as const).filter((feature) => adapter.features.has(feature)),
       requiredLimits: {
         maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
         maxBufferSize: adapter.limits.maxBufferSize,

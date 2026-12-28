@@ -73,7 +73,8 @@ export class LayeredPass {
 
   async compile() {
     const { device } = this;
-    const module = device.createShaderModule({ label: 'layers', code: `${splatShader}\n${layersShader}` });
+    const half = device.features.has('shader-f16') ? 'enable f16;\nalias HalfColor = vec4<f16>;' : 'alias HalfColor = vec4f;';
+    const module = device.createShaderModule({ label: 'layers', code: `${half}\n${splatShader}\n${layersShader}` });
     const compute = (entryPoint: string, constants?: Record<string, number>) =>
       device.createComputePipelineAsync({ label: entryPoint, layout: 'auto', compute: { module, entryPoint, constants } });
     // Under what is already there: it only adds what the pixel still lets through.
