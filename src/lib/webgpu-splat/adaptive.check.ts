@@ -43,12 +43,20 @@ move(slow, 200);
 check(slow.scale === QUALITY_LEVELS[3], 'una GPU desbordada llega al último nivel y no lo pasa');
 move(slow, 5);
 check(slow.scale === QUALITY_LEVELS[0], 'si la escena se aligera, recupera la calidad en movimiento');
-for (let ms = 1; ms <= 80; ms++) {
+for (let ms = 1; ms <= 160; ms++) {
   const q = new AdaptiveQuality(true);
-  move(q, ms);
-  if (move(q, ms) !== 0) throw new Error(`FALLA: oscila con ${ms} ms`);
+  q.dense = ms > 80;
+  const cost = q.dense ? ms - 80 : ms;
+  move(q, cost);
+  if (move(q, cost) !== 0) throw new Error(`FALLA: oscila con ${cost} ms`);
 }
-console.log('ok  estable con cualquier GPU de 1 a 80 ms');
+console.log('ok  estable con cualquier GPU de 1 a 80 ms, en pantallas normales y densas');
+
+const dense = new AdaptiveQuality(true);
+dense.dense = true;
+check(move(dense, 9) === 0 && dense.scale === QUALITY_LEVELS[0], 'en una pantalla densa, a 9 ms sigue a calidad completa');
+move(dense, 12);
+check(dense.scale === QUALITY_LEVELS[1], 'en una pantalla densa baja la resolución ya a 12 ms');
 
 const untimed = new AdaptiveQuality(false);
 move(untimed, 60, 600, false);

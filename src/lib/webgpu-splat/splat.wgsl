@@ -58,8 +58,7 @@ fn culled() -> VertexOut {
   return out;
 }
 
-@vertex
-fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> VertexOut {
+fn project(vertexIndex: u32, instanceIndex: u32) -> VertexOut {
   let slot = instanceIndex * QUADS_PER_INSTANCE + (vertexIndex >> 2u);
   if (slot >= drawArgs[5]) {
     return culled(); // the rest of the last instance
@@ -193,6 +192,33 @@ fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) ins
   out.uv = corner;
   out.reveal = vec2f(select(dotMix, 1.0, camera.params.y > 0.5), visible);
   return out;
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> VertexOut {
+  return project(vertexIndex, instanceIndex);
+}
+
+// Whole Gaussians only: neither reveal nor point cloud, which is nearly always. The same pixels as
+// vs_main / fs_main, with one value less to interpolate and nothing to blend or discard.
+struct PlainOut {
+  @builtin(position) position: vec4f,
+  @location(0) color: vec4f,
+  @location(1) uv: vec2f,
+}
+
+@vertex
+fn vs_plain(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> PlainOut {
+  let v = project(vertexIndex, instanceIndex);
+  return PlainOut(v.position, v.color, v.uv);
+}
+
+@fragment
+fn fs_plain(in: PlainOut) -> @location(0) vec4f {
+  let r2 = dot(in.uv, in.uv);
+  let falloff = exp(-r2) * in.color.a;
+  let alpha = select(0.0, falloff, r2 <= 4.0 && falloff >= 1.0 / 255.0);
+  return vec4f(in.color.rgb * alpha, alpha);
 }
 
 @fragment

@@ -131,6 +131,17 @@
     --ui-danger-hover-bg: rgba(239, 68, 68, 0.22);
     --ui-danger-hover-text: #fee2e2; /* red-100 */
   }
+
+  /* While the view moves the browser would blur the scene again behind every panel, every frame (about 15 % of
+     the frame rate): plain, more opaque glass until it rests. */
+  .msv[data-moving] {
+    --glass-bg: rgba(198, 198, 204, 0.84);
+    --glass-bg-strong: rgba(198, 198, 204, 0.92);
+  }
+  .dark .msv[data-moving] {
+    --glass-bg: rgba(30, 30, 32, 0.84);
+    --glass-bg-strong: rgba(30, 30, 32, 0.92);
+  }
 }
 
 @layer components {
@@ -145,6 +156,10 @@
   }
   .glass-strong {
     background: var(--glass-bg-strong);
+  }
+  .msv[data-moving] .glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .msv #VRButton {

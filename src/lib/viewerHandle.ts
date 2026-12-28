@@ -165,6 +165,8 @@ export interface SplatViewerProps {
   background?: string;
   /** UI theme, for chrome the renderer draws itself (editor picture-in-picture). */
   theme?: 'light' | 'dark';
+  /** The view starts or stops moving (WebGPU only). */
+  onMotion?: (moving: boolean) => void;
 }
 
 /** Shared camera framing so both backends open the scene the same way. */
@@ -181,7 +183,7 @@ export const CAMERA = {
 };
 
 export const INTRO = {
-  DURATION_MS: 6000,
+  DURATION_MS: 3500,
   START_DISTANCE: 9.0,
   END_DISTANCE: 2.6,
   SPEED_INTRO: 2.2,

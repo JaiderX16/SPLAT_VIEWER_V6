@@ -1,7 +1,8 @@
-import { draw, frameLoop, initFromDevice, storage, surface, timer } from 'vgpu';
-import type { Draw, Frame, FrameLoopHandle, Gpu, StorageBuffer, Surface, TimerSpan } from 'vgpu';
+import { draw, frameLoop, initFromDevice, sampler, storage, surface, target, timer } from 'vgpu';
+import type { Draw, Frame, FrameLoopHandle, Gpu, StorageBuffer, Surface, Target, TimerSpan } from 'vgpu';
 import splatShader from './splat.wgsl';
 import helpersShader from './helpers.wgsl';
+import upscaleShader from './upscale.wgsl';
 import { cameraRay, intersectPlane, lookAt, multiply, orthographic, perspective, vec3, type Ray, type Vec3 } from './math';
 import { EditorView, type PixelRect } from './EditorView';
 import { OrbitControls, type OrbitLimits } from './orbitControls';
@@ -29,6 +30,8 @@ export interface SplatRendererOptions {
   onError?: (error: Error) => void;
   /** Fired when a click starts a camera move; `x`/`y` are CSS px relative to the canvas. */
   onNavigate?: (event: { x: number; y: number; kind: 'scene' | 'map' }) => void;
+  /** The view starts or stops moving (the intro and auto-rotation count). */
+  onMotion?: (moving: boolean) => void;
 }
 
 export interface SplatLoadOptions {
@@ -86,9 +89,9 @@ const BUDGET_TRIES = 3;
  * wave grows each dot into its Gaussian.
  */
 const REVEAL = {
-  POINTS_MS: 3000,
-  HOLD_MS: 150,
-  SPLATS_MS: 3500,
+  POINTS_MS: 1200,
+  HOLD_MS: 80,
+  SPLATS_MS: 1800,
   /**
    * Fade-in and dot-to-splat grow band widths, as fractions of the splat count: the waves
    * advance by splat count, not distance, so the dense core of a big scene doesn't flash by.
@@ -97,9 +100,9 @@ const REVEAL = {
   GROW_BAND: 0.15,
   /** The splat wave lasts longer on heavier scenes (x sqrt(splats / reference), capped). */
   REFERENCE_SPLATS: 200_000,
-  MAX_SLOWDOWN: 1.6,
+  MAX_SLOWDOWN: 1.3,
   /** Auto-rotation eases from the intro speed to the resting speed after the reveal. */
-  SLOWDOWN_MS: 3000,
+  SLOWDOWN_MS: 2000,
 };
 const easeOutReveal = (t: number) => 1 - Math.pow(1 - Math.min(Math.max(t, 0), 1), 2.5);
 /** View-projection change (max abs element delta) that triggers a re-sort. */
@@ -166,12 +169,19 @@ export class SplatRenderer {
   private readonly device: GPUDevice;
   private readonly surf: Surface;
   private readonly splatDraw: Draw;
+  /** The same splats with neither reveal nor point cloud: a lighter shader. */
+  private readonly plainDraw: Draw;
+  private readonly upscaleDraw: Draw;
+  /** Where a frame under full resolution is drawn, before `upscaleDraw` takes it to the canvas. */
+  private lowTarget: Target | null = null;
   private readonly gridDraw: Draw;
   private readonly axesDraw: Draw;
   private readonly worker: Worker;
   private readonly editor: EditorView;
   private readonly canvas: HTMLCanvasElement;
   private readonly onNavigate?: SplatRendererOptions['onNavigate'];
+  private readonly onMotion?: SplatRendererOptions['onMotion'];
+  private inMotion = false;
   private loop: FrameLoopHandle | null = null;
 
   private press: { id: number; x: number; y: number; t: number; inMap: boolean; maxMove: number; lastX: number; lastY: number } | null = null;
@@ -262,8 +272,10 @@ export class SplatRenderer {
   /** Lowers resolution and splat budget while the camera moves, if the GPU cannot keep up. */
   private readonly adaptive: AdaptiveQuality;
   private readonly maxDpr: number;
-  /** Physical pixels per CSS pixel of the canvas right now (adaptive quality included). */
+  /** Physical pixels per CSS pixel of the canvas. */
   private dpr = 1;
+  /** Pixels the scene is drawn with: the canvas's, or fewer while adaptive quality lowers them. */
+  private renderSize: [number, number] = [1, 1];
   private frameMs = 0;
 
   private fovDeg: number;
@@ -307,6 +319,7 @@ export class SplatRenderer {
     this.device = device;
     this.canvas = canvas;
     this.onNavigate = options.onNavigate;
+    this.onMotion = options.onMotion;
     this.fovDeg = options.fovDeg ?? 50;
     this.clearColor = hexToClear(options.background ?? '#000000');
 
@@ -315,7 +328,7 @@ export class SplatRenderer {
     // Splatting is fill-rate bound: cap DPR lower on phones/tablets.
     this.maxDpr = coarsePointer ? 1.5 : 2;
     this.adaptive = new AdaptiveQuality(device.features.has('timestamp-query'));
-    // Sized by fitCanvas, whose resolution follows the adaptive quality.
+    // Sized by fitCanvas.
     this.surf = surface(gpu, canvas, { autoResize: false, alphaMode: 'opaque' });
     this.fitCanvas();
     this.surf.onResize(() => {
@@ -338,6 +351,16 @@ export class SplatRenderer {
       instances: 0,
       blend: 'premultiplied',
     });
+    this.plainDraw = draw(gpu, {
+      label: 'splats-plain',
+      shader: splatShader,
+      entry: { vertex: 'vs_plain', fragment: 'fs_plain' },
+      geometry: this.quads,
+      instances: 0,
+      blend: 'premultiplied',
+    });
+    this.upscaleDraw = draw(gpu, { label: 'upscale', shader: upscaleShader, vertices: 3 });
+    this.upscaleDraw.set({ linear: sampler(gpu, { magFilter: 'linear', minFilter: 'linear' }) });
 
     this.gridDraw = draw(gpu, {
       label: 'grid',
@@ -395,6 +418,8 @@ export class SplatRenderer {
     if (this.loop) return;
     await Promise.all([
       this.splatDraw.compile(this.surf),
+      this.plainDraw.compile(this.surf),
+      this.upscaleDraw.compile(this.surf),
       this.gridDraw.compile(this.surf),
       this.axesDraw.compile(this.surf),
       this.editor.compile(this.surf),
@@ -424,6 +449,10 @@ export class SplatRenderer {
     this.controls.detach();
     this.editor.dispose();
     this.splatDraw.dispose();
+    this.plainDraw.dispose();
+    this.upscaleDraw.dispose();
+    (this.lowTarget as { destroy?: () => void } | null)?.destroy?.();
+    this.setMotion(false);
     this.gridDraw.dispose();
     this.axesDraw.dispose();
     this.gpu.dispose();
@@ -673,7 +702,7 @@ export class SplatRenderer {
   }
 
   getStats(): SplatRendererStats {
-    const [w, h] = this.surf.size;
+    const [w, h] = this.renderSize;
     return {
       splatCount: this.splatCount,
       visibleCount: this.visibleCount,
@@ -692,7 +721,7 @@ export class SplatRenderer {
         (this.editor.visible ? 4 + (this.visibleCount > 0 ? 1 : 0) : 0),
       canvasWidth: w,
       canvasHeight: h,
-      dpr: this.dpr,
+      dpr: this.dpr * this.adaptive.scale.resolution,
       gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.gpuSort.bytes) / (1024 * 1024),
       streamedMB: this.downloadedBytes / (1024 * 1024),
       cameraPosition: this.controls.getPosition(),
@@ -775,8 +804,9 @@ export class SplatRenderer {
     this.updateMatrices();
     const quality = this.adaptive.scale;
     this.adaptive.frame(now, this.viewMoving(dt) || this.controls.autoRotate || revealUniform !== null);
-    // Both the budget and the LOD's merge size (in pixels) change with it.
-    if (this.adaptive.scale !== quality) this.forceSort = true;
+    this.setMotion(this.adaptive.inMotion);
+    // The budget, the LOD's merge size (in pixels) and the resolution change with it.
+    if (this.adaptive.scale !== quality) this.forceSort = this.needsRender = true;
     if (this.fitCanvas()) this.updateMatrices(); // rounding moves the aspect a hair
     this.maybeSort();
 
@@ -793,9 +823,10 @@ export class SplatRenderer {
     }
     this.lastRenderAt = now;
 
-    const [w, h] = this.surf.size;
+    const [w, h] = this.renderSize;
     const tanHalf = Math.tan((this.fovDeg * Math.PI) / 360);
-    this.splatDraw.set({
+    const splatDraw = revealUniform || this.pointCloud ? this.splatDraw : this.plainDraw;
+    splatDraw.set({
       camera: {
         view: this.view,
         proj: this.proj,
@@ -815,11 +846,16 @@ export class SplatRenderer {
     if (this.gridVisible) this.gridDraw.set({ helpers: helperParams });
     if (this.axesVisible) this.axesDraw.set({ helpers: helperParams });
 
-    frame.pass({ target: this.surf, clear: this.clearColor, timer: this.gpuSpan }, (pass) => {
+    const low = this.lowResolutionTarget();
+    frame.pass({ target: low ?? this.surf, clear: this.clearColor, timer: this.gpuSpan }, (pass) => {
       if (this.gridVisible) pass.draw(this.gridDraw);
       if (this.axesVisible) pass.draw(this.axesDraw);
-      if (this.gpuSort.lanes > 0) pass.draw(this.splatDraw, { indirect: this.drawArgs });
+      if (this.gpuSort.lanes > 0) pass.draw(splatDraw, { indirect: this.drawArgs });
     });
+    if (low) {
+      this.upscaleDraw.set({ source: low.color });
+      frame.pass({ target: this.surf, clear: this.clearColor }, (pass) => pass.draw(this.upscaleDraw));
+    }
 
     if (this.editor.visible) {
       this.editor.render(frame, this.surf, this.editorRect(), {
@@ -845,11 +881,30 @@ export class SplatRenderer {
     }
   }
 
-  /** Sizes the canvas to its layout box, at the adaptive quality's resolution; true if it changed. */
+  private setMotion(moving: boolean) {
+    if (moving === this.inMotion) return;
+    this.inMotion = moving;
+    this.onMotion?.(moving);
+  }
+
+  /** The offscreen target of a frame under full resolution; null when it is drawn straight to the canvas. */
+  private lowResolutionTarget(): Target | null {
+    const [w, h] = this.renderSize;
+    if (this.adaptive.scale.resolution === 1) return null;
+    this.lowTarget ??= target(this.gpu, { size: [w, h], format: this.surf.format, label: 'low-resolution' });
+    const [width, height] = this.lowTarget.size;
+    if (w !== width || h !== height) this.lowTarget.resize([w, h]);
+    return this.lowTarget;
+  }
+
+  /** Sizes the canvas to its layout box, and the scene to the adaptive quality's resolution; true if the canvas changed. */
   private fitCanvas(): boolean {
-    this.dpr = Math.min(this.maxDpr, Math.max(1, window.devicePixelRatio || 1)) * this.adaptive.scale.resolution;
+    this.dpr = Math.min(this.maxDpr, Math.max(1, window.devicePixelRatio || 1));
+    this.adaptive.dense = this.dpr >= 1.75;
     const w = Math.max(1, Math.round(this.canvas.clientWidth * this.dpr));
     const h = Math.max(1, Math.round(this.canvas.clientHeight * this.dpr));
+    const { resolution } = this.adaptive.scale;
+    this.renderSize = [Math.max(1, Math.round(w * resolution)), Math.max(1, Math.round(h * resolution))];
     const [width, height] = this.surf.size;
     if (w === width && h === height) return false;
     this.surf.resize([w, h]);
@@ -962,7 +1017,7 @@ export class SplatRenderer {
     this.dataSinceSort = false;
     this.sortInFlight = true;
     this.sortGeneration = this.generation;
-    const [, h] = this.surf.size;
+    const [, h] = this.renderSize;
     const lod: LodParams = {
       focalPx: (this.proj[5] * h) / 2,
       ortho: this.ortho,
@@ -1316,7 +1371,7 @@ export class SplatRenderer {
 
   private bindSplats() {
     const { splatBuffer: splats, blockBuffer: blocks, drawArgs } = this;
-    this.splatDraw.set({ splats, order: this.gpuSort.order, blocks, drawArgs });
+    for (const d of [this.splatDraw, this.plainDraw]) d.set({ splats, order: this.gpuSort.order, blocks, drawArgs });
     this.editor.bindBuffers(splats, this.gpuSort.order, blocks, drawArgs);
   }
 

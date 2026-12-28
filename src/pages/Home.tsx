@@ -656,7 +656,13 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [applyNavigation]);
 
+  // Straight to the DOM (index.css): the panels lose their blur while the view moves, with no React render.
+  const handleMotion = useCallback((moving: boolean) => {
+    appRef.current?.toggleAttribute('data-moving', moving);
+  }, []);
+
   const viewerProps = {
+    onMotion: handleMotion,
     onProgress: handleProgress,
     onLoadStart: handleLoadStart,
     onLoadComplete: handleLoadComplete,
