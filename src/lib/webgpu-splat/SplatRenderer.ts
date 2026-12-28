@@ -1,5 +1,5 @@
-import { draw, frameLoop, initFromDevice, surface, timer } from 'vgpu';
-import type { Draw, Frame, FrameLoopHandle, Gpu, Surface, TimerSpan } from 'vgpu';
+import { draw, frameLoop, initFromDevice, storage, surface, timer } from 'vgpu';
+import type { Draw, Frame, FrameLoopHandle, Gpu, StorageBuffer, Surface, TimerSpan } from 'vgpu';
 import splatShader from './splat.wgsl';
 import helpersShader from './helpers.wgsl';
 import { cameraRay, intersectPlane, lookAt, multiply, orthographic, perspective, vec3, type Ray, type Vec3 } from './math';
@@ -11,7 +11,8 @@ import type { LodQuality, NavigationMode, NavigationSettings } from '../viewerHa
 import { REVEAL_QUANTILE_STEPS, type LodParams, type MainToWorker, type SceneTransform, type WorkerToMain } from './protocol';
 import { BLOCK_FLOATS, BLOCK_SPLATS, SPLAT_BYTES } from './pack';
 import { AdaptiveQuality } from './adaptive';
-import { createQuadGeometry, drawSplats, type QuadGeometry } from './quads';
+import { createQuadGeometry, type QuadGeometry } from './quads';
+import { GpuSort, type CullStats } from './GpuSort';
 
 /**
  * LOD presets: merge size, the radius (px) under which a tree node's merged splat (lod.ts) is drawn instead of
@@ -54,6 +55,8 @@ export interface SplatRendererStats {
   fps: number | null;
   /** GPU time of the last timed splat pass, ms (null without timestamp queries). */
   gpuMs: number | null;
+  /** GPU time of the last timed culling and sort, ms. */
+  gpuSortMs: number | null;
   frameMs: number;
   sortMs: number;
   drawCalls: number;
@@ -66,10 +69,12 @@ export interface SplatRendererStats {
   cameraUp: Vec3;
 }
 
+/** One sort's reach: 65 535 workgroups of 256 splats. */
+const MAX_SPLATS = 65_535 * 256;
 const GRID_DIVISIONS = 20;
 const GRID_HALF_SIZE = 5;
-/** Re-sort at most this often while splats are still streaming in. */
-const STREAMING_SORT_INTERVAL_MS = 120;
+/** With the camera still, how many more sorts may correct the estimate of what the budget lets through. */
+const BUDGET_TRIES = 3;
 /**
  * Load reveal, centred on the origin: a point wave lights the splats up as dots
  * (it runs while the file streams in), then once the download is done a splat
@@ -139,12 +144,13 @@ function hexToClear(hex: string): [number, number, number, number] {
  *
  * GPU memory: one storage buffer of packed 20-byte splats (pack.ts: positions
  * quantized per block of 256 splats, whose boxes are in a small block buffer),
- * with the LOD tree's merged splats after the scene's, and one u32 order
- * buffer. All are raw `GPUBuffer`s bound through vgpu's raw-range bindings, so
+ * with the LOD tree's merged splats after the scene's, and the order buffers
+ * of GpuSort.ts, sized to what is in view. The first two are raw `GPUBuffer`s bound through vgpu's raw-range bindings, so
  * chunks stream in with `queue.writeBuffer` at an offset and the buffers grow
  * geometrically without re-uploading from the CPU (`copyBufferToBuffer`).
  *
- * Frame cost: one indexed draw (4 vertices × visible splats, see quads.ts). The frame
+ * Frame cost: culling and sorting on the GPU when the view changes, and one
+ * indexed indirect draw (4 vertices × visible splats, see quads.ts). The frame
  * loop renders on demand — when the camera, data, sort or settings change —
  * so an idle scene costs ~0 GPU.
  */
@@ -177,17 +183,33 @@ export class SplatRenderer {
   private readonly quads: QuadGeometry;
   private splatBuffer: GPUBuffer;
   private blockBuffer: GPUBuffer;
-  private orderBuffer: GPUBuffer;
+  /** Indirect arguments of the splat draw, written by the GPU sort. */
+  private readonly drawArgs: StorageBuffer;
+  private readonly gpuSort: GpuSort;
   private capacity = 1;
   /** GPU splats uploaded: the scene's, then (once loaded) the LOD's merged ones. */
   private loadedCount = 0;
   /** Splats in the scene. */
   private splatCount = 0;
   private visibleCount = 0;
+  /** The LOD tree is in: the worker lists what to draw. Until then the whole scene is listed here. */
+  private treeReady = false;
+  /** Splats in the whole-scene list. */
+  private listedAll = 0;
+  /** What the worker's walk behind the current list dropped or merged (whole nodes); null for the whole-scene list. */
+  private walked: { splats: number; trimmed: boolean; lodCulled: number; offscreen: number; occluded: number; underground: number } | null = null;
+  /** Share of the listed splats the GPU ends up drawing: the budget is for drawn splats, the worker counts listed ones. */
+  private survival = 1;
+  /** Extra sorts left to close in on the budget while the camera rests. */
+  private budgetTries = 0;
+  /** In-view splats while streaming, before the budget thins them. */
+  private candidates = 0;
+  private cullDirty = true;
+  private readonly lastCullViewProj = new Float32Array(16);
+  private gpuSortMs: number | null = null;
   private generation = 0;
   private sortInFlight = false;
   private sortGeneration = 0;
-  private lastSortAt = 0;
   private dataSinceSort = false;
   private lastSortMs = 0;
   private lodQuality: LodQuality = 'balanced';
@@ -295,7 +317,11 @@ export class SplatRenderer {
 
     this.splatBuffer = this.createBuffer('splats', SPLAT_BYTES, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
     this.blockBuffer = this.createBuffer('blocks', BLOCK_FLOATS * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-    this.orderBuffer = this.createBuffer('order', 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
+    this.drawArgs = storage(gpu, 24, { access: 'read', indirect: true });
+    // vgpu wants its own buffer for indirect draws; the sort is plain WebGPU.
+    const { gpu: drawArgs } = this.drawArgs as unknown as { gpu: GPUBuffer };
+    this.gpuSort = new GpuSort(device, drawArgs, () => this.bindSplats());
+    this.gpuSort.bindScene(this.splatBuffer, this.blockBuffer);
 
     this.quads = createQuadGeometry(device);
     this.splatDraw = draw(gpu, {
@@ -305,7 +331,6 @@ export class SplatRenderer {
       instances: 0,
       blend: 'premultiplied',
     });
-    this.splatDraw.set({ splats: this.splatBuffer, order: this.orderBuffer, blocks: this.blockBuffer });
 
     this.gridDraw = draw(gpu, {
       label: 'grid',
@@ -323,7 +348,7 @@ export class SplatRenderer {
     });
 
     this.editor = new EditorView(gpu, options.up, this.quads);
-    this.editor.bindBuffers(this.splatBuffer, this.orderBuffer, this.blockBuffer);
+    this.bindSplats();
 
     // Click navigation listens in the capture phase and is registered before
     // the orbit controls, so presses inside the editor view never orbit.
@@ -351,7 +376,7 @@ export class SplatRenderer {
       gpuTimer.onResults((spans) => {
         if (spans.splats === undefined) return;
         this.gpuMs = spans.splats;
-        this.adaptive.gpuTime(spans.splats, performance.now());
+        this.adaptive.gpuTime(spans.splats + (this.gpuSortMs ?? 0), performance.now());
       });
     }
     gpu.onError((error) => options.onError?.(error instanceof Error ? error : new Error(String(error))));
@@ -366,6 +391,7 @@ export class SplatRenderer {
       this.gridDraw.compile(this.surf),
       this.axesDraw.compile(this.surf),
       this.editor.compile(this.surf),
+      this.gpuSort.compile(),
     ]);
     if (this.gpu.disposed || this.loop) return;
     this.lastTick = performance.now();
@@ -396,7 +422,7 @@ export class SplatRenderer {
     this.gpu.dispose();
     this.splatBuffer.destroy();
     this.blockBuffer.destroy();
-    this.orderBuffer.destroy();
+    this.gpuSort.dispose();
     this.quads.indexBuffer.destroy();
     // initFromDevice never destroys a borrowed device; we created it.
     this.device.destroy();
@@ -422,7 +448,11 @@ export class SplatRenderer {
     this.post({ type: 'abort' });
     this.generation++;
     this.loadedCount = this.splatCount = 0;
-    this.visibleCount = 0;
+    this.visibleCount = this.listedAll = this.candidates = 0;
+    this.treeReady = false;
+    this.walked = null;
+    this.survival = 1;
+    this.gpuSort.clear();
     this.dataSinceSort = false;
     this.reveal = null;
     this.controls.setCollider(null);
@@ -433,6 +463,7 @@ export class SplatRenderer {
   // ─── Settings ──────────────────────────────────────────────────────────────
   setSplatScale(scale: number) {
     this.splatScale = scale;
+    this.cullDirty = true;
     this.needsRender = true;
   }
 
@@ -644,6 +675,7 @@ export class SplatRenderer {
       underground: this.underground,
       fps: this.fps,
       gpuMs: this.gpuMs,
+      gpuSortMs: this.gpuSortMs,
       frameMs: this.frameMs,
       sortMs: this.lastSortMs,
       drawCalls:
@@ -652,7 +684,7 @@ export class SplatRenderer {
       canvasWidth: w,
       canvasHeight: h,
       dpr: this.dpr,
-      gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.orderBuffer.size) / (1024 * 1024),
+      gpuBufferMB: (this.splatBuffer.size + this.blockBuffer.size + this.gpuSort.bytes) / (1024 * 1024),
       cameraPosition: this.controls.getPosition(),
       cameraTarget: this.controls.getTarget(),
       cameraUp: [...this.controls.up],
@@ -728,12 +760,13 @@ export class SplatRenderer {
     // Both the budget and the LOD's merge size (in pixels) change with it.
     if (this.adaptive.scale !== quality) this.forceSort = true;
     if (this.fitCanvas()) this.updateMatrices(); // rounding moves the aspect a hair
-    this.maybeSort(now);
+    this.maybeSort();
 
     if (!moved && !this.needsRender) {
       return; // nothing changed: the canvas keeps showing the last frame
     }
     this.needsRender = false;
+    this.cullAndSort();
     // FPS is measured over consecutive rendered frames only; after an idle gap
     // start a new window and keep reporting the last active rate.
     if (now - this.lastRenderAt > 250) {
@@ -767,7 +800,7 @@ export class SplatRenderer {
     frame.pass({ target: this.surf, clear: this.clearColor, timer: this.gpuSpan }, (pass) => {
       if (this.gridVisible) pass.draw(this.gridDraw);
       if (this.axesVisible) pass.draw(this.axesDraw);
-      if (this.visibleCount > 0) drawSplats(pass, this.splatDraw, this.visibleCount);
+      if (this.gpuSort.lanes > 0) pass.draw(this.splatDraw, { indirect: this.drawArgs });
     });
 
     if (this.editor.visible) {
@@ -780,7 +813,7 @@ export class SplatRenderer {
         distance: this.controls.distance,
         splatScale: this.splatScale,
         pointCloud: this.pointCloud,
-        visibleCount: this.visibleCount,
+        drawArgs: this.gpuSort.lanes > 0 ? this.drawArgs : null,
       });
     }
 
@@ -829,8 +862,72 @@ export class SplatRenderer {
     multiply(this.proj, this.view, this.viewProj);
   }
 
-  private maybeSort(now: number) {
-    if (this.sortInFlight || this.loadedCount === 0) return;
+  /** Culls and sorts for the current view, if it or what there is to draw changed. */
+  private cullAndSort() {
+    if (!this.treeReady && this.splatCount !== this.listedAll) {
+      this.listedAll = this.splatCount;
+      this.walked = null;
+      this.gpuSort.setAll(this.splatCount);
+      this.cullDirty = true;
+    }
+    if (!this.cullDirty && this.viewProj.every((v, i) => v === this.lastCullViewProj[i])) return;
+    const walked = this.walked;
+    const budget = this.budget();
+    const generation = this.generation;
+    const ran = this.gpuSort.run({
+      viewProj: this.viewProj,
+      view: this.view,
+      scaleX: this.proj[0],
+      scaleY: this.proj[5],
+      splatScale: this.splatScale,
+      tight: this.hideUnseen && !this.ortho,
+      hideNoise: this.hideNoise,
+      keep: !walked && budget > 0 && this.candidates > budget ? budget / this.candidates : 1,
+    }, (stats) => {
+      if (generation === this.generation && walked === this.walked) this.onCullStats(stats);
+    });
+    if (!ran) return;
+    this.cullDirty = false;
+    this.lastCullViewProj.set(this.viewProj);
+  }
+
+  private onCullStats(stats: CullStats) {
+    const walked = this.walked;
+    this.visibleCount = stats.drawn;
+    this.lodCulled = stats.thinned + (walked?.lodCulled ?? 0);
+    this.offscreen = stats.offscreen + (walked?.offscreen ?? 0);
+    this.occluded = stats.occluded + (walked?.occluded ?? 0);
+    this.underground = stats.underground + (walked?.underground ?? 0);
+    this.noisy = stats.noisy;
+    if (stats.ms !== null) this.gpuSortMs = stats.ms;
+    const budget = this.budget();
+    if (!walked) {
+      // Settle how many to thin out: the first pass over a view did not know how many it has.
+      const before = this.candidates;
+      this.candidates = stats.drawn + stats.thinned;
+      if (budget > 0 && Math.abs(this.candidates - before) > 0.05 * budget && Math.max(this.candidates, before) > budget) {
+        this.cullDirty = this.needsRender = true;
+      }
+      return;
+    }
+    if (walked.splats === 0) return;
+    // Averaged: while the camera moves it jumps with the margins of each list.
+    this.survival = Math.min(1, Math.max(0.1, (this.survival + stats.drawn / walked.splats) / 2));
+    const off = budget > 0 && (stats.drawn > budget * 1.03 || (walked.trimmed && stats.drawn < budget * 0.9));
+    if (off && this.budgetTries > 0 && !this.sortInFlight) {
+      this.budgetTries--;
+      this.forceSort = this.needsRender = true;
+    }
+  }
+
+  /** Most splats to draw right now (0 = no limit). */
+  private budget() {
+    return Math.round(this.splatBudget * this.adaptive.scale.budget);
+  }
+
+  private maybeSort() {
+    if (this.forceSort) this.cullDirty = true;
+    if (this.sortInFlight || !this.treeReady) return;
     let viewChanged = false;
     for (let i = 0; i < 16; i++) {
       if (Math.abs(this.viewProj[i] - this.lastSortViewProj[i]) > SORT_EPSILON) {
@@ -838,13 +935,12 @@ export class SplatRenderer {
         break;
       }
     }
-    const streamingDue = this.dataSinceSort && now - this.lastSortAt > STREAMING_SORT_INTERVAL_MS;
     // Once the camera rests, one more sort drops the margins its motion added.
     const settle = this.sortWidened && !viewChanged;
-    if (!viewChanged && !streamingDue && !this.forceSort && !settle) return;
+    if (!viewChanged && !this.dataSinceSort && !this.forceSort && !settle) return;
+    if (viewChanged || this.dataSinceSort) this.budgetTries = BUDGET_TRIES;
     this.forceSort = false;
     this.lastSortViewProj.set(this.viewProj);
-    this.lastSortAt = now;
     this.dataSinceSort = false;
     this.sortInFlight = true;
     this.sortGeneration = this.generation;
@@ -854,8 +950,7 @@ export class SplatRenderer {
       ortho: this.ortho,
       // Point-cloud dots have a fixed size, so merging would only lose points.
       minPx: this.pointCloud ? 0 : LOD_MERGE_PX[this.lodQuality],
-      budget: Math.round(this.splatBudget * this.adaptive.scale.budget), // 0 stays 0: no limit
-      hideNoise: this.hideNoise,
+      budget: Math.round(this.budget() / this.survival), // 0 stays 0: no limit
       cutBelow: this.floorCut(),
     };
     const frustum = this.frustumParams();
@@ -917,7 +1012,7 @@ export class SplatRenderer {
         this.device.queue.writeBuffer(this.splatBuffer, msg.first * SPLAT_BYTES, msg.data.buffer, msg.data.byteOffset, msg.data.byteLength);
         this.device.queue.writeBuffer(this.blockBuffer, (msg.first / BLOCK_SPLATS) * BLOCK_FLOATS * 4, msg.boxes.buffer, msg.boxes.byteOffset, msg.boxes.byteLength);
         this.loadedCount = Math.max(this.loadedCount, msg.first + msg.count);
-        this.dataSinceSort = true;
+        this.cullDirty = this.needsRender = true;
         // Scene splats carry the reveal quantiles; the LOD's merged ones (after them) do not.
         if (msg.revealQuantiles) {
           this.splatCount = Math.max(this.splatCount, msg.first + msg.count);
@@ -940,7 +1035,7 @@ export class SplatRenderer {
         this.splatCount = msg.count;
         this.loadedCount = msg.total;
         this.shrinkToFit();
-        this.dataSinceSort = true;
+        this.treeReady = this.dataSinceSort = true;
         if (this.reveal) this.reveal.loadedAt = performance.now();
         const pending = this.pendingLoad;
         this.pendingLoad = null;
@@ -951,19 +1046,13 @@ export class SplatRenderer {
       case 'sorted': {
         this.sortInFlight = false;
         if (this.sortGeneration === this.generation) {
-          const visible = Math.min(msg.visible, this.loadedCount);
-          this.ensureOrderCapacity(visible);
-          if (visible > 0) this.device.queue.writeBuffer(this.orderBuffer, 0, msg.order.buffer, msg.order.byteOffset, visible * 4);
-          this.visibleCount = visible;
-          this.lodCulled = msg.lodCulled;
-          this.offscreen = msg.offscreen;
-          this.noisy = msg.noisy;
-          this.occluded = msg.occluded;
-          this.underground = msg.underground;
+          const { splats, trimmed, lodCulled, offscreen, occluded, underground } = msg;
+          this.gpuSort.setList(msg.list);
+          this.walked = { splats, trimmed, lodCulled, offscreen, occluded, underground };
+          this.cullDirty = true;
           this.lastSortMs = msg.sortMs;
           this.needsRender = true;
         }
-        this.post({ type: 'recycle', order: msg.order }, [msg.order.buffer]);
         break;
       }
       case 'picked': {
@@ -1178,14 +1267,13 @@ export class SplatRenderer {
   /** Grows the splat buffer geometrically, preserving already-uploaded splats on the GPU. */
   private ensureCapacity(splats: number) {
     if (splats <= this.capacity) return;
-    const maxSplats = Math.floor(this.device.limits.maxStorageBufferBindingSize / SPLAT_BYTES);
+    const maxSplats = Math.min(MAX_SPLATS, Math.floor(this.device.limits.maxStorageBufferBindingSize / SPLAT_BYTES));
     if (splats > maxSplats) {
       this.failLoad(new Error(`La escena excede la memoria de la GPU (${maxSplats.toLocaleString()} splats máx.)`));
       this.post({ type: 'abort' });
       return;
     }
     this.resizeSplats(Math.min(maxSplats, Math.max(splats, Math.ceil(this.capacity * 1.5))));
-    this.ensureOrderCapacity(this.capacity);
   }
 
   /** Re-creates the splat and block buffers for `count` splats, copying the uploaded ones over on the GPU. */
@@ -1205,45 +1293,22 @@ export class SplatRenderer {
     this.splatBuffer = splats;
     this.blockBuffer = blocks;
     this.capacity = count;
-    this.splatDraw.set({ splats, blocks });
-    this.editor.bindBuffers(splats, this.orderBuffer, blocks);
+    this.gpuSort.bindScene(splats, blocks);
+    this.bindSplats();
+  }
+
+  private bindSplats() {
+    const { splatBuffer: splats, blockBuffer: blocks, drawArgs } = this;
+    this.splatDraw.set({ splats, order: this.gpuSort.order, blocks, drawArgs });
+    this.editor.bindBuffers(splats, this.gpuSort.order, blocks, drawArgs);
   }
 
   /**
-   * Buffers are sized from the file before faint splats are dropped while parsing: once loaded, trim
-   * them to what actually loaded (about a third less GPU memory at the default alpha threshold). A sort
-   * draws each scene splat at most once, alone or inside a merged one, so the order needs no more than the scene's count.
+   * The buffer is sized from the file before faint splats are dropped while parsing: once loaded, trim
+   * it to what actually loaded (about a third less GPU memory at the default alpha threshold).
    */
   private shrinkToFit() {
     const count = Math.max(1, this.loadedCount);
     if (count < this.capacity * 0.9) this.resizeSplats(count);
-    const orders = Math.max(1, this.splatCount);
-    if (orders * 4 >= this.orderBuffer.size * 0.9) return;
-    const order = this.createBuffer('order', orders * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-    const ordered = Math.min(this.visibleCount, orders);
-    if (ordered > 0) {
-      const encoder = this.device.createCommandEncoder({ label: 'trim-order' });
-      encoder.copyBufferToBuffer(this.orderBuffer, 0, order, 0, ordered * 4);
-      this.device.queue.submit([encoder.finish()]);
-    }
-    this.orderBuffer.destroy(); // deferred by WebGPU until the copy has executed
-    this.orderBuffer = order;
-    this.visibleCount = ordered;
-    this.splatDraw.set({ order });
-    this.editor.bindBuffers(this.splatBuffer, order, this.blockBuffer);
-  }
-
-  private ensureOrderCapacity(count: number) {
-    if (count * 4 <= this.orderBuffer.size) return;
-    const grown = this.createBuffer('order', Math.max(count, this.capacity) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC);
-    if (this.visibleCount > 0) {
-      const encoder = this.device.createCommandEncoder({ label: 'grow-order' });
-      encoder.copyBufferToBuffer(this.orderBuffer, 0, grown, 0, this.visibleCount * 4);
-      this.device.queue.submit([encoder.finish()]);
-    }
-    this.orderBuffer.destroy();
-    this.orderBuffer = grown;
-    this.splatDraw.set({ order: this.orderBuffer });
-    this.editor.bindBuffers(this.splatBuffer, this.orderBuffer, this.blockBuffer);
   }
 }

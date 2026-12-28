@@ -381,3 +381,24 @@ function march(grid: OcclusionGrid, eye: Vec3, dx: number, dy: number, dz: numbe
     }
   }
 }
+
+/** An OcclusionMap as cull.wgsl reads it: `cells` holds `quad`, then every level (1e30 for Infinity). */
+export interface PackedOcclusion extends Omit<OcclusionMap, 'levels' | 'quad'> {
+  cells: Float32Array;
+  levels: { offset: number; w: number; h: number }[];
+  /** The camera the map was made for. */
+  viewProj: Float32Array;
+}
+
+export function packOcclusion({ levels, quad, ...map }: OcclusionMap, viewProj: Float32Array): PackedOcclusion {
+  const cells = new Float32Array(quad.length + levels.reduce((sum, l) => sum + l.cells.length, 0));
+  cells.set(quad);
+  let offset = quad.length;
+  const packed = levels.map(({ w, h, cells: level }) => {
+    cells.set(level, offset);
+    offset += level.length;
+    return { offset: offset - level.length, w, h };
+  });
+  for (let i = 0; i < cells.length; i++) if (cells[i] === Infinity) cells[i] = 1e30;
+  return { ...map, nearest: Math.min(map.nearest, 1e30), cells, levels: packed, viewProj };
+}

@@ -1,6 +1,6 @@
 // Gaussian splat rasterizer (EWA splatting, back-to-front, premultiplied alpha).
 //
-// `order` holds the worker's depth-sorted indices, farthest first; each instance
+// `order` holds the depth-sorted indices (GpuSort.ts), farthest first; each instance
 // draws the next QUADS_PER_INSTANCE of them (quads.ts). Each splat is a
 // screen-aligned quad (4 corners, two indexed triangles) covering ±2√2 σ of the projected 2D
 // Gaussian, less for faint splats (only where they are visible); the fragment
@@ -30,6 +30,8 @@ struct Camera {
 @group(0) @binding(1) var<storage, read> splats: array<u32>;
 @group(0) @binding(2) var<storage, read> order: array<u32>;
 @group(0) @binding(3) var<storage, read> blocks: array<vec4f>;
+// The indirect draw's arguments, then the number of splats in `order`.
+@group(0) @binding(4) var<storage, read> drawArgs: array<u32, 6>;
 
 const SCALE_UNPACK: f32 = 1.0 / 64.0; // 1 / SCALE_PACK
 const MAX_AXIS_PX: f32 = 1024.0;
@@ -58,7 +60,11 @@ fn culled() -> VertexOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> VertexOut {
-  let index = order[instanceIndex * QUADS_PER_INSTANCE + (vertexIndex >> 2u)];
+  let slot = instanceIndex * QUADS_PER_INSTANCE + (vertexIndex >> 2u);
+  if (slot >= drawArgs[5]) {
+    return culled(); // the rest of the last instance
+  }
+  let index = order[slot];
   let w0 = splats[index * 5u];
   let w1 = splats[index * 5u + 1u];
   let w2 = splats[index * 5u + 2u];

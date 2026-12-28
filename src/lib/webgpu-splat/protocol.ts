@@ -5,6 +5,7 @@
  */
 import type { VoxelGridData } from './collision';
 import type { FrustumParams } from './frustum';
+import type { CullList } from './GpuSort';
 
 /** Size of one record in the antimatter15 `.splat` format. */
 export const SPLAT_FILE_RECORD_BYTES = 32;
@@ -35,8 +36,6 @@ export type MainToWorker =
       /** Tight frustum culling (see frustum.ts); null keeps every splat centred within the loose margin. */
       frustum: FrustumParams | null;
     }
-  /** Hands an order buffer back after its contents were uploaded to the GPU. */
-  | { type: 'recycle'; order: Uint32Array }
   /**
    * Ray pick: first sufficiently opaque splat inside a cone around the ray.
    * `coneTan` is the cone half-angle tangent (perspective) and `coneRadius`
@@ -63,10 +62,8 @@ export interface LodParams {
   ortho: boolean;
   /** Merge size: radius (px) under which a node's merged splat stands in for it; 0 merges only for the budget. */
   minPx: number;
-  /** Most splats to draw (0 = no limit). */
+  /** Most splats to list (0 = no limit). */
   budget: number;
-  /** Skip giant and needle splats (noise.ts). */
-  hideNoise: boolean;
   /** Skip what lies under the floor (collision.ts floorCutHeight: height along up = sign × position[axis]); null keeps it. */
   cutBelow: { axis: number; sign: number; floor: number; voxel: number } | null;
 }
@@ -80,25 +77,28 @@ export type WorkerToMain =
   /**
    * Packed splats `[first, first + count)` ready to upload (pack.ts), `first` a whole block, with the boxes of
    * their blocks. `revealQuantiles[i]`: distance from the origin within which `i / REVEAL_QUANTILE_STEPS` of
-   * the splats loaded so far lie, so the reveal waves can advance by splat count (absent for merged splats).
+   * the splats loaded so far lie, so the reveal waves can advance by splat count (absent for merged splats, and
+   * when the whole scene is sent again in the tree's order, just before 'done').
    */
   | { type: 'chunk'; first: number; count: number; data: Uint32Array; boxes: Float32Array; revealQuantiles?: Float32Array }
   /** `count` splats in the scene; `total` GPU splats with the merged ones. */
   | { type: 'done'; count: number; total: number }
+  /** What to draw for a `sort` request: the GPU culls it splat by splat and sorts it (GpuSort.ts). */
   | {
       type: 'sorted';
-      order: Uint32Array;
-      visible: number;
+      list: CullList;
+      /** Splats in the list. */
+      splats: number;
+      /** The budget raised the merge size over the preset's. */
+      trimmed: boolean;
       sortMs: number;
-      /** Splats saved by the LOD this sort: drawn as part of merged splats (while streaming: left out by the budget). */
+      /** Splats saved by the LOD: drawn as part of merged splats. */
       lodCulled: number;
-      /** Splats ahead of the camera that tight culling dropped, whole tree nodes at a time, as they cannot reach the screen (0 when it is off). */
+      /** Splats of whole tree nodes dropped: they cannot reach the screen (0 when tight culling is off)… */
       offscreen: number;
-      /** In-view giant and needle splats skipped (0 when that is off). */
-      noisy: number;
-      /** Splats hidden behind the first layer the camera sees, dropped by hide-unseen (occlusion.ts). */
+      /** …are hidden behind the first layer the camera sees (occlusion.ts)… */
       occluded: number;
-      /** In-view splats under the floor, dropped by the floor cut (0 when it is off). */
+      /** …or lie under the floor cut. */
       underground: number;
     }
   | { type: 'picked'; id: number; point: [number, number, number] | null }
