@@ -1047,15 +1047,16 @@ export class SplatRenderer {
     this.sortInFlight = true;
     this.sortGeneration = this.generation;
     const [, h] = this.renderSize;
+    const frustum = this.frustumParams();
     const lod: LodParams = {
       focalPx: (this.proj[5] * h) / 2,
       ortho: this.ortho,
       // Point-cloud dots have a fixed size, so merging would only lose points.
       minPx: this.pointCloud ? 0 : LOD_MERGE_PX[this.lodQuality],
       budget: Math.round(this.budget() / this.survival), // 0 stays 0: no limit
+      moving: this.sortWidened,
       cutBelow: this.floorCut(),
     };
-    const frustum = this.frustumParams();
     if (settle) this.sortWidened = false; // one per rest, even if the camera still drifts a hair
     this.post({ type: 'sort', viewProj: this.viewProj.slice(), view: this.view.slice(), lod, frustum });
   }

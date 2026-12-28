@@ -64,6 +64,8 @@ export interface LodParams {
   minPx: number;
   /** Most splats to list (0 = no limit). */
   budget: number;
+  /** The camera is moving and one more sort follows once it rests: near the budget is near enough until then. */
+  moving: boolean;
   /** Skip what lies under the floor (collision.ts floorCutHeight: height along up = sign × position[axis]); null keeps it. */
   cutBelow: { axis: number; sign: number; floor: number; voxel: number } | null;
 }

@@ -108,6 +108,14 @@ export function nodeReachesScreen(cx: number, cy: number, cw: number, half: numb
 }
 
 /**
+ * Whether every centre within `half` (world) of the clip position lies on the screen: `nodeReachesScreen` is then true
+ * for any node inside that sphere, and the LOD walk needs no more screen tests under this one.
+ */
+export function nodeInsideScreen(cx: number, cy: number, cw: number, half: number, k: FrustumTest) {
+  return Math.abs(cx) - k.inner * cw <= -half * k.planeX && Math.abs(cy) - k.inner * cw <= -half * k.planeY;
+}
+
+/**
  * Whether a splat at clip position (cx, cy, cw) with world radius `radius` can draw on screen.
  * Before the next sort its centre may slide (clip units) by cw·margin + travel·scale sideways, and
  * backing away pulls it in by travel·|ndc|. Everything is multiplied by cw (> 0) to skip divisions:

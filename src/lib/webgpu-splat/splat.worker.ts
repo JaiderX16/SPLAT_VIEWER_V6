@@ -28,7 +28,7 @@ import { decodeSpz, type SplatArrays } from './spz';
 import { PartsFile, wantedLevel, type PartsHeader } from './parts';
 import { Ranges } from './ranges';
 import { buildVoxelGrid, floorCutHeight, SURFACE_ALPHA } from './collision';
-import { FOOTPRINT, frustumTest, LOOSE_MARGIN, nodeReachesScreen, type FrustumParams } from './frustum';
+import { FOOTPRINT, frustumTest, LOOSE_MARGIN, nodeInsideScreen, nodeReachesScreen, type FrustumParams } from './frustum';
 import { buildOcclusionGrid, nodeOccluded, occlusionMap, packOcclusion, type OcclusionGrid } from './occlusion';
 import { giantSize } from './noise';
 
@@ -147,8 +147,14 @@ const NODE = 16;
 const LOW = 5, HIGH = 6, MEAN = 7, RADIUS = 10, SIZE = 11, CHILD = 12, CHILDREN = 13, FIRST = 14, STAND_IN = 15;
 /** Its splats are merged ones themselves (a part's coarse levels): never noise. */
 const COARSE = 256;
+/** Smallest merged-splat radius in the tree under each node (itself included): how far down merging could reach. */
+let nodeMinRadius = new Float32Array(0);
 /** Merge size (px) the splat budget settled on last sort: the next one starts its walk just below it. */
 let budgetPx = 0;
+/** Whether last sort came near its budget: the next walk then counts what larger merge sizes would list. */
+let nearBudget = false;
+/** Least share of the budget a merge size kept while moving must fill. */
+const HOLD_FILL = 0.9;
 
 let pendingSort: { viewProj: Float32Array; view: Float32Array; lod: LodParams; frustum: FrustumParams | null } | null = null;
 /** Nodes to draw: leaves, whose splats are drawn one by one, and MERGED ones. */
@@ -164,6 +170,8 @@ let openTo = new Uint8Array(0);
 const nodeStack = new Int32Array(4096);
 /** Per stacked node: the first budget bin at which its parent would be drawn merged instead. */
 const parentBin = new Int32Array(4096);
+/** Per stacked node: 1 when everything under its parent is ahead of the eye and on screen, so neither is tested again. */
+const parentInside = new Uint8Array(4096);
 /** Budget count per merge size, as differences between bins (see HIST_STEPS). */
 const histogram = new Int32Array(HIST_BINS + 1);
 
@@ -437,7 +445,9 @@ function addTree(tree: LodTree, first: number, merged: number, coarse: boolean) 
   if (nodeBox.length < nodeCount * 6) {
     // Exact for a whole scene; with room to spare once parts keep coming.
     const room = root === 0 ? nodeCount : Math.ceil(nodeCount * 1.5);
-    const data = new Float32Array(room * NODE), box = new Float32Array(room * 6);
+    const data = new Float32Array(room * NODE), box = new Float32Array(room * 6), least = new Float32Array(room);
+    least.set(nodeMinRadius);
+    nodeMinRadius = least;
     data.set(nodeData);
     box.set(nodeBox);
     nodeData = data;
@@ -464,6 +474,12 @@ function addTree(tree: LodTree, first: number, merged: number, coarse: boolean) 
     nodeInts[n + CHILDREN] = tree.children[k] | (coarse ? COARSE : 0);
     nodeInts[n + FIRST] = first + tree.first[k];
     nodeInts[n + STAND_IN] = merged + k;
+  }
+  // Children come after their parent.
+  for (let k = tree.nodes - 1; k >= 0; k--) {
+    let least = tree.radius[k];
+    for (let c = tree.child[k], end = c + tree.children[k]; c < end; c++) least = Math.min(least, nodeMinRadius[root + c]);
+    nodeMinRadius[root + k] = least;
   }
   if (floorCut) cutNodes(floorCut, root, root + tree.nodes);
   return root;
@@ -654,7 +670,6 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
     singleScratch = new Uint32Array(room);
   }
   if (runScratch.length < room + gpuEnd / RUN) runScratch = new Uint32Array(room + Math.ceil(gpuEnd / RUN));
-  const counting = lod.budget > 0;
   const vp = viewProj;
   const dz0 = view[2], dz1 = view[6], dz2 = view[10], dz3 = view[14];
   const cut = lod.cutBelow;
@@ -691,18 +706,21 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
    * merged splat is under `px` pixels on screen is drawn as that one splat; leaves are listed for the GPU to
    * cull splat by splat. `counting` also counts what each larger merge size would list (histogram, listUntil,
    * openNode): a node's merged splat stands in for it from its own size on screen up to the smallest of its
-   * ancestors', and its splats (or children) are listed below that.
+   * ancestors', and its splats (or children) are listed below that. Without it, a node that is listed whole
+   * whatever its children say goes in as one stretch of splats, and the walk stops once past the budget.
    */
-  const walk = (px: number) => {
+  const walk = (px: number, counting: boolean) => {
+    const limit = counting || lod.budget === 0 ? Infinity : lod.budget;
     listed = splats = offscreen = underground = occluded = merged = opened = 0;
     if (counting) histogram.fill(0);
     const s = nodeData, ints = nodeInts;
     let sp = 0;
     for (const root of roots) {
       nodeStack[sp] = root;
+      parentInside[sp] = 0;
       parentBin[sp++] = HIST_BINS;
     }
-    while (sp > 0) {
+    while (sp > 0 && splats <= limit) {
       const k = nodeStack[--sp], upBin = parentBin[sp];
       const n = k * NODE, count = ints[n + SIZE];
       const bx = s[n], by = s[n + 1], bz = s[n + 2], half = s[n + 3], maxRadius = s[n + 4];
@@ -711,17 +729,30 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
       if (d - world > -NEAR_CULL) continue; // all of it behind the eye
       const ahead = d + world < -NEAR_CULL;
       const leaf = ints[n + CHILD] < 0;
+      let inside = parentInside[sp];
+      /** Whether some node under this one may still be hidden as a whole. */
+      let hideable = false;
       if (ahead) {
-        const cw = vp[3] * bx + vp[7] * by + vp[11] * bz + vp[15];
-        const cx = vp[0] * bx + vp[4] * by + vp[8] * bz + vp[12];
-        const cy = vp[1] * bx + vp[5] * by + vp[9] * bz + vp[13];
-        if (test && !nodeReachesScreen(cx, cy, cw, half, maxRadius, test)) {
-          offscreen += count;
-          continue;
-        }
-        if (occ && count >= OCCLUSION_NODE && nodeOccluded(occ, cx, cy, cw, half, maxRadius)) {
-          occluded += count;
-          continue;
+        const tested = occ !== null && count >= OCCLUSION_NODE;
+        if (inside === 0 || tested) {
+          const cw = vp[3] * bx + vp[7] * by + vp[11] * bz + vp[15];
+          const cx = vp[0] * bx + vp[4] * by + vp[8] * bz + vp[12];
+          const cy = vp[1] * bx + vp[5] * by + vp[9] * bz + vp[13];
+          if (inside === 0) {
+            if (test && !nodeReachesScreen(cx, cy, cw, half, maxRadius, test)) {
+              offscreen += count;
+              continue;
+            }
+            // Every centre under it lies within `half` of its own, in a sphere no larger: all ahead of the eye, all on screen.
+            if (d + world + half < -NEAR_CULL && (!test || nodeInsideScreen(cx, cy, cw, half, test))) inside = 1;
+          }
+          if (tested) {
+            if (nodeOccluded(occ!, cx, cy, cw, half, maxRadius)) {
+              occluded += count;
+              continue;
+            }
+            hideable = cw + half > occ!.nearest;
+          }
         }
       }
       let straddle = false;
@@ -731,6 +762,13 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
           continue;
         }
         straddle = s[n + LOW] < cutHeight; // its merged splat would carry what the cut drops
+      }
+      // Listed whole: nothing under it can be off screen, hidden, cut or small enough to merge.
+      if (!counting && ahead && !straddle && (leaf || (inside === 1 && !hideable))
+        && (px === 0 || nodeMinRadius[k] * scaleOf(d - half) * 0.999 >= px)) {
+        listNode[listed++] = k;
+        splats += count;
+        continue;
       }
       // Size on screen of the merged splat, or Infinity when it cannot stand in for the node.
       // shortcut: merged splats include the noise splats under them, so with hide-noise on a far merged splat still
@@ -781,6 +819,7 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
         for (let c = first + (ints[n + CHILDREN] & 255) - 1; c >= first; c--) {
           nodeStack[sp] = c;
           parentBin[sp] = bin;
+          parentInside[sp] = inside;
           sp++;
         }
       }
@@ -789,12 +828,24 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
 
   // With a budget the walk starts just below last sort's merge size: walking down to a small one costs as much
   // as drawing everything.
-  let px = counting ? Math.max(lod.minPx, budgetPx * 0.9) : lod.minPx;
-  walk(px);
+  // Far from the budget there is nothing to count; if it is passed after all, the walk starts again counting.
+  let counting = lod.budget > 0 && (nearBudget || budgetPx > lod.minPx);
+  // While the camera moves, last sort's merge size does as long as it lands near the budget: no counting either, and
+  // the detail does not breathe. The sort once it rests settles the exact one.
+  const hold = counting && lod.moving && budgetPx > lod.minPx;
+  let px = hold ? budgetPx : lod.minPx;
+  if (hold || !counting) {
+    walk(px, false);
+    counting = lod.budget > 0 && (splats > lod.budget || (hold && splats < lod.budget * HOLD_FILL));
+  }
+  if (counting) {
+    px = Math.max(lod.minPx, budgetPx * 0.9);
+    walk(px, true);
+  }
   while (px > lod.minPx && splats < lod.budget * 0.8) {
     // Well under budget: the size it needs dropped (the camera came closer, the budget grew).
     px = Math.max(lod.minPx, px < 2 * HIST_MIN ? 0 : px * 0.6);
-    walk(px);
+    walk(px, counting);
   }
   if (counting && splats > lod.budget) {
     // Over budget: the smallest larger merge size that fits. Keep what it still draws, add the nodes it merges.
@@ -824,7 +875,8 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
     if (import.meta.env?.DEV && splats !== count) console.error(`LOD: el presupuesto contó ${count} y quedaron ${splats}`);
     listed = w;
   }
-  budgetPx = counting ? px : 0;
+  budgetPx = lod.budget > 0 ? px : 0;
+  nearBudget = lod.budget > 0 && splats > lod.budget * 0.95;
 
   // Leaves next to each other join into one stretch of splats, cut into runs.
   let runs = 0, singles = 0, from = 0, to = 0, coarse = false;
