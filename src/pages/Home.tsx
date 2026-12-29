@@ -171,6 +171,16 @@ function forcedBackend(): RenderBackend | null {
 
 type BackendState = RenderBackend | 'detecting';
 
+/** What `loadScene` was last asked for. */
+interface SceneRequest {
+  url: string;
+  options?: Partial<LoadOptions> & { framing?: CameraFraming };
+  nameHint: string;
+}
+
+/** A GPU that fails again this soon after a fresh start is not worth another one: WebGL takes over. */
+const GPU_RETRY_MS = 60_000;
+
 /** Dock panels that phones show inside the bottom sheet. */
 type MobilePanel = 'info' | 'navigation' | 'advanced' | 'benchmark' | 'convert';
 
@@ -181,7 +191,7 @@ interface SplatViewerProps {
   src?: string;
   /** Navigation once `src` has loaded: 'orbit' circles an exterior, 'interior' walks it at head height. */
   initialNavigation?: NavigationMode;
-  /** Encuadre de `src`: punto que rodea la cámara, distancia y ángulos (solo WebGPU). */
+  /** Encuadre de `src`: punto que rodea la cámara, distancia y ángulos. */
   framing?: CameraFraming;
   /**
    * Calidad por distancia. Por defecto 'high' sin UI (visor incrustado pequeño: el aclarado de
@@ -206,7 +216,14 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   const viewerWaitersRef = useRef<Array<{ backend: RenderBackend; resolve: (h: SplatViewerHandle) => void }>>([]);
   const activeObjectUrlRef = useRef<string | null>(null);
   const webgpuAvailableRef = useRef(false);
-  const vrSupportedRef = useRef(false);
+  /** VR was asked for: it needs the WebGL viewer. Android Chrome offers VR on any phone, so just having it is no reason. */
+  const vrWantedRef = useRef(false);
+  const lastRequestRef = useRef<SceneRequest | null>(null);
+  const lastGpuFailureRef = useRef(-Infinity);
+  /** The scene to open again after changing viewer. */
+  const [reopen, setReopen] = useState<SceneRequest | null>(null);
+  /** Changes to mount a new WebGPU viewer. */
+  const [gpuViewerKey, setGpuViewerKey] = useState(0);
 
   const [backend, setBackend] = useState<BackendState>('detecting');
   const [progressiveState, setProgressiveState] = useState<ProgressiveLoadState>({
@@ -226,6 +243,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   const converter = useSceneConverter();
   const [pointCloudMode, setPointCloudMode] = useState(false);
   const [activeScene, setActiveScene] = useState<string>('');
+  const [sceneInParts, setSceneInParts] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileSheetState, setMobileSheetState] = useState<SheetState>('idle');
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -312,21 +330,39 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       webgpuAvailableRef.current = available;
       const forced = forcedBackend();
       const canUseVR = forced !== 'webgpu' && immersiveVR;
-      vrSupportedRef.current = canUseVR;
       setVrSupported(canUseVR);
-      setBackend(forced === 'webgl' || canUseVR || !available ? 'webgl' : 'webgpu');
+      setBackend(forced === 'webgl' || !available ? 'webgl' : 'webgpu');
     });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const handleVRSessionChange = useCallback((active: boolean) => {
-    setIsVRActive(active);
-    if (active) setVrError(null);
+  /** Opens the scene on screen again, in the viewer it needs now. */
+  const reopenScene = useCallback(() => {
+    setIsLoading(false); // a load under way went with its viewer
+    setReopen(lastRequestRef.current);
   }, []);
 
+  const handleVRSessionChange = useCallback((active: boolean) => {
+    setIsVRActive(active);
+    if (active) {
+      setVrError(null);
+    } else if (vrWantedRef.current) {
+      vrWantedRef.current = false;
+      if (webgpuAvailableRef.current) reopenScene(); // back to the fast viewer
+    }
+  }, [reopenScene]);
+
   const handleToggleVR = useCallback(async () => {
+    if (viewerRef.current && !viewerRef.current.toggleVR) {
+      // Browsers only start VR right after a tap, and the scene takes longer than that to open: a second tap enters.
+      vrWantedRef.current = true;
+      setVrError('Preparando la escena para VR. Cuando termine de cargar, toca «Entrar en modo VR».');
+      reopenScene();
+      return;
+    }
+    vrWantedRef.current = true;
     try {
       await viewerRef.current?.toggleVR?.();
       setVrError(null);
@@ -335,7 +371,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       console.error('No se pudo cambiar el modo VR.', error);
       setVrError(message);
     }
-  }, []);
+  }, [reopenScene]);
 
   /** Callback ref: resolves anyone waiting for a viewer of a given backend. */
   const attachViewer = useCallback((handle: SplatViewerHandle | null) => {
@@ -363,7 +399,20 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     console.warn('WebGPU no disponible, usando WebGL:', error);
     webgpuAvailableRef.current = false;
     setBackend('webgl');
-  }, []);
+    reopenScene();
+  }, [reopenScene]);
+
+  const handleGpuFailure = useCallback((error: Error) => {
+    console.warn('Falló la GPU:', error);
+    const again = performance.now() - lastGpuFailureRef.current < GPU_RETRY_MS;
+    lastGpuFailureRef.current = performance.now();
+    if (again) {
+      handleWebGPUUnsupported(error);
+      return;
+    }
+    setGpuViewerKey((key) => key + 1);
+    reopenScene();
+  }, [handleWebGPUUnsupported, reopenScene]);
 
   const revokeActiveObjectUrl = useCallback(() => {
     if (!activeObjectUrlRef.current) return;
@@ -496,15 +545,21 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     lodQualityRef.current = lodQuality;
   }, [framing, lodQuality]);
 
-  const loadScene = useCallback(async (url: string, options?: Partial<LoadOptions> & { framing?: CameraFraming }, nameHint = url) => {
+  const loadScene = useCallback(async (url: string, options?: SceneRequest['options'], nameHint = url) => {
     if (isLoading || backend === 'detecting') return; // no overlapping loads
+    if (lastRequestRef.current?.url !== url) {
+      vrWantedRef.current = false; // asked for with the previous scene
+      setVrError(null);
+    }
+    lastRequestRef.current = { url, options, nameHint };
+    setSceneInParts(resolveFormat(options?.format, nameHint) === 'lods');
 
     // The WebGPU renderer handles .splat, .spz and .lods; other formats use the WebGL fallback.
     const format = resolveFormat(options?.format, nameHint);
     const wanted: RenderBackend =
       webgpuAvailableRef.current && forcedBackend() !== 'webgl' && format !== 'ply' && format !== 'ksplat'
         // VR needs the WebGL viewer, which cannot read scenes in parts.
-        && (!vrSupportedRef.current || format === 'lods')
+        && (!vrWantedRef.current || format === 'lods')
         ? 'webgpu'
         : 'webgl';
 
@@ -546,6 +601,13 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     }
   }, [applyNavigation, backend, editorView, getViewer, handleError, isLoading, pointCloudMode, revokeActiveObjectUrl]);
 
+  useEffect(() => {
+    if (!reopen || isLoading || backend === 'detecting') return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- done once per request
+    setReopen(null);
+    void loadScene(reopen.url, reopen.options, reopen.nameHint);
+  }, [reopen, isLoading, backend, loadScene]);
+
   const handleLoadFile = useCallback(async (file: File, options: LoadOptions) => {
     if (isLoading || backend === 'detecting') return;
     revokeActiveObjectUrl();
@@ -564,6 +626,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
 
   const handleRemoveScene = useCallback(async () => {
     if (!viewerRef.current) return;
+    lastRequestRef.current = null;
     await viewerRef.current.removeSplatScene(0);
     setHasScene(false);
     setIsLoading(false);
@@ -725,10 +788,10 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
         pressed: isFullscreen || isFallbackFullscreen,
         onSelect: () => { void handleToggleFullscreen(); },
       },
-      ...(vrSupported && hasScene
+      ...(vrSupported && hasScene && !sceneInParts
         ? [{
             id: 'vr',
-            label: isVRActive ? 'Salir del modo VR' : 'Entrar en modo VR',
+            label: isVRActive ? 'Salir del modo VR' : backend === 'webgl' ? 'Entrar en modo VR' : 'Preparar modo VR',
             icon: <Glasses />,
             pressed: isVRActive,
             onSelect: () => { void handleToggleVR(); },
@@ -902,7 +965,13 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       {/* ── Main Viewer ── */}
       <main className="absolute inset-0">
         {backend === 'webgpu' && (
-          <WebGPUSplatViewer ref={attachViewer} {...viewerProps} onUnsupported={handleWebGPUUnsupported} />
+          <WebGPUSplatViewer
+            key={gpuViewerKey}
+            ref={attachViewer}
+            {...viewerProps}
+            onUnsupported={handleWebGPUUnsupported}
+            onGpuFailure={handleGpuFailure}
+          />
         )}
         {backend === 'webgl' && (
           <Suspense fallback={null}>

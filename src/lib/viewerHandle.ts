@@ -40,7 +40,7 @@ export const DEFAULT_ALPHA_THRESHOLD = 8;
 export const SPLAT_BUDGETS = [100_000, 300_000, 1_000_000, 0] as const;
 
 /**
- * Encuadre propio de un modelo. Solo el renderizador WebGPU (.splat) lo aplica; sin él se usa CAMERA/INTRO.
+ * Encuadre propio de un modelo. Sin él se usa CAMERA/INTRO.
  * - Exterior (órbita): `target` es el punto que rodea la cámara; `distance`, `elevation` y `azimuth`
  *   dicen desde dónde lo mira.
  * - Interior (primera persona): `eye` es dónde está parada la cámara y `target` el punto al que mira.

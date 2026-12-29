@@ -44,6 +44,8 @@ declare module '@mkkellogg/gaussian-splats-3d' {
     useBuiltInControls?: boolean;
     rootElement?: HTMLElement | null;
     ignoreDevicePixelRatio?: boolean;
+    /** Local patch of the vendored library. */
+    maxDevicePixelRatio?: number;
     halfPrecisionCovariancesOnGPU?: boolean;
     threeScene?: any;
     renderer?: any;

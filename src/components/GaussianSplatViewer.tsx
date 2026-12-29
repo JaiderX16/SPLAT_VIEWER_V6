@@ -7,7 +7,9 @@ import {
   DEFAULT_ALPHA_THRESHOLD,
   INTRO,
   VIEW_DIRECTIONS,
+  framingPose,
   isAbortError,
+  type CameraFraming,
   type CameraView,
   type SceneLoadOptions,
   type SplatViewerHandle,
@@ -32,12 +34,6 @@ const ROTATION = {
 const DAMPING = {
   FACTOR: 0.04,
   ENABLED: true,
-};
-
-const ANIMATION = {
-  INTRO_DURATION: INTRO.DURATION_MS,
-  INTRO_START_DISTANCE: INTRO.START_DISTANCE,
-  INTRO_END_DISTANCE: INTRO.END_DISTANCE,
 };
 
 const SCENE_FORMATS: Record<string, GaussianSplats3D.SceneFormat | undefined> = {
@@ -169,6 +165,8 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
     const onErrorRef = useRef(onError);
     const onVRSessionChangeRef = useRef(onVRSessionChange);
     const introRafRef = useRef<number | null>(null);
+    /** Encuadre de la escena cargada: la entrada y «restablecer cámara» vuelven a él. */
+    const framingRef = useRef<CameraFraming | null>(null);
 
     const initPropsRef = useRef({
       cameraUp,
@@ -200,6 +198,8 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         useBuiltInControls: true,
         sceneRevealMode: GaussianSplats3D.SceneRevealMode.Instant,
         gpuAcceleratedSort: false,
+        // Splatting is fill-rate bound: like the WebGPU renderer, fewer pixels on phones and tablets.
+        maxDevicePixelRatio: window.matchMedia?.('(pointer: coarse)').matches ? 1.5 : 2,
         // Copy-based worker sorting (matches the fast reference build).
         sharedMemoryForWorkers: false,
         integerBasedSort: true,
@@ -313,20 +313,27 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
 
       // Start the cinematic entrance from a far vantage point, then glide in
       // while slowly orbiting, to showcase the place.
-      const viewDir = new THREE.Vector3().subVectors(camera.position, controls.target).normalize();
-      camera.position.copy(controls.target).addScaledVector(viewDir, ANIMATION.INTRO_START_DISTANCE);
+      const pose = framingPose(framingRef.current);
+      controls.target.set(...pose.target);
+      const viewDir = new THREE.Vector3(...pose.position).sub(controls.target).normalize();
+      camera.position.copy(controls.target).addScaledVector(viewDir, pose.startDistance);
       camera.lookAt(controls.target);
+      if (framingRef.current?.eye) {
+        // Interior: sin vuelo ni giro, ya desde donde se quedará la cámara.
+        controls.autoRotate = false;
+        controls.update();
+        return;
+      }
       controls.autoRotate = true;
       controls.autoRotateSpeed = ROTATION.SPEED_INTRO;
 
       const introStart = performance.now();
       const tick = () => {
         if (!controls) return;
-        const t = Math.min((performance.now() - introStart) / ANIMATION.INTRO_DURATION, 1);
+        const t = Math.min((performance.now() - introStart) / INTRO.DURATION_MS, 1);
         // ease-in-out cubic for a clean, cinematic motion.
         const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-        const dist = ANIMATION.INTRO_START_DISTANCE +
-          (ANIMATION.INTRO_END_DISTANCE - ANIMATION.INTRO_START_DISTANCE) * ease;
+        const dist = pose.startDistance + (pose.distance - pose.startDistance) * ease;
         controls.minDistance = dist;
         controls.maxDistance = dist;
         if (t < 1) {
@@ -335,7 +342,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
           // Entrance finished: settle into a slow, smooth orbit.
           controls.minDistance = CAMERA.MIN_DISTANCE;
           controls.maxDistance = CAMERA.MAX_DISTANCE;
-          controls.autoRotateSpeed = ROTATION.SPEED_SLOW;
+          controls.autoRotateSpeed = framingRef.current?.speed ?? ROTATION.SPEED_SLOW;
           controls.update();
           introRafRef.current = null;
         }
@@ -380,6 +387,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         if (options.format === 'lods') throw new Error('Las escenas por partes (.lods) necesitan un navegador con WebGPU');
 
         onLoadStartRef.current?.();
+        framingRef.current = options.framing ?? null;
 
         try {
           const loadOptions = {
@@ -443,13 +451,10 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         }
         const v = viewerRef.current as unknown as ViewerInternalLike;
         if (!v || !v.controls || !v.camera) return;
-        v.controls.target.set(0, 0, 0);
-        v.camera.position.set(
-          CAMERA.INITIAL_POSITION[0],
-          CAMERA.INITIAL_POSITION[1],
-          CAMERA.INITIAL_POSITION[2]
-        );
-        v.camera.lookAt(0, 0, 0);
+        const pose = framingPose(framingRef.current);
+        v.controls.target.set(...pose.target);
+        v.camera.position.set(...pose.position);
+        v.camera.lookAt(v.controls.target);
         v.camera.up.set(CAMERA.UP[0], CAMERA.UP[1], CAMERA.UP[2]);
         v.controls.minDistance = CAMERA.MIN_DISTANCE;
         v.controls.maxDistance = CAMERA.MAX_DISTANCE;
@@ -513,12 +518,9 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         const target = controls.target;
 
         if (view === 'reset') {
-          target.set(0, 0, 0);
-          v.camera.position.set(
-            CAMERA.INITIAL_POSITION[0],
-            CAMERA.INITIAL_POSITION[1],
-            CAMERA.INITIAL_POSITION[2],
-          );
+          const pose = framingPose(framingRef.current);
+          target.set(...pose.target);
+          v.camera.position.set(...pose.position);
           v.camera.up.set(CAMERA.UP[0], CAMERA.UP[1], CAMERA.UP[2]);
         } else {
           const distance = Math.max(v.camera.position.distanceTo(target), 2.5);

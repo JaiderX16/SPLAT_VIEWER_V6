@@ -21,6 +21,8 @@ const canvasesOcupados = new WeakMap<HTMLCanvasElement, Promise<void>>();
 interface WebGPUSplatViewerProps extends SplatViewerProps {
   /** Called when WebGPU cannot start, so the host can fall back to WebGL. */
   onUnsupported?: (error: Error) => void;
+  /** Called when the GPU fails once running (phones take it away from pages, or a driver rejects something). */
+  onGpuFailure?: (error: Error) => void;
 }
 
 /**
@@ -28,14 +30,14 @@ interface WebGPUSplatViewerProps extends SplatViewerProps {
  * renderer's lifetime; everything performance-sensitive lives outside React.
  */
 const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
-  ({ className = '', onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion, background = '#000000', theme = 'dark' }, ref) => {
+  ({ className = '', onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onGpuFailure, onMotion, background = '#000000', theme = 'dark' }, ref) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const rendererRef = useRef<SplatRenderer | null>(null);
     const readyRef = useRef<Promise<SplatRenderer> | null>(null);
     const hasSceneRef = useRef(false);
     /** Encuadre de la escena cargada: la entrada y «restablecer cámara» vuelven a él. */
     const framingRef = useRef<CameraFraming | null>(null);
-    const callbacks = useRef({ onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion });
+    const callbacks = useRef({ onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onGpuFailure, onMotion });
     // Latest look, read when the renderer finishes initializing.
     const lookRef = useRef({ background, theme });
     // Click-to-navigate feedback rings (CSS only, they never touch the GPU).
@@ -43,8 +45,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
     const markerIdRef = useRef(0);
 
     useEffect(() => {
-      callbacks.current = { onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion };
-    }, [onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion]);
+      callbacks.current = { onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onGpuFailure, onMotion };
+    }, [onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onGpuFailure, onMotion]);
 
     useEffect(() => {
       const canvas = canvasRef.current;
@@ -67,7 +69,9 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         },
         fovDeg: 50,
         background: lookRef.current.background,
-        onError: (error) => callbacks.current.onError?.(error),
+        onError: (error) => {
+          if (!disposed) callbacks.current.onGpuFailure?.(error);
+        },
         onMotion: (moving) => callbacks.current.onMotion?.(moving),
         onNavigate: ({ x, y, kind }) => {
           const id = ++markerIdRef.current;

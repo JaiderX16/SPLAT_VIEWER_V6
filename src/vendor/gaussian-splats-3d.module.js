@@ -12290,6 +12290,8 @@ class Viewer {
         // at a small cost to visual quality
         this.ignoreDevicePixelRatio = options.ignoreDevicePixelRatio || false;
         this.devicePixelRatio = this.ignoreDevicePixelRatio ? 1 : (window.devicePixelRatio || 1);
+        // Local patch: phones report up to 3.5, far more pixels than they can fill with splats.
+        if (options.maxDevicePixelRatio) this.devicePixelRatio = Math.min(this.devicePixelRatio, options.maxDevicePixelRatio);
 
         // Tells the viewer to use 16-bit floating point values when storing splat covariance data in textures, instead of 32-bit
         this.halfPrecisionCovariancesOnGPU = options.halfPrecisionCovariancesOnGPU || false;
@@ -12596,11 +12598,16 @@ class Viewer {
             } else if (this.webXRMode === WebXRMode.AR) {
                 this.rootElement.appendChild(ARButton.createButton(this.renderer, webXRSessionInit));
             }
+            // Local patch: the headset moves this same camera; when it is taken off, back to where it was.
+            let before = null;
             this.renderer.xr.addEventListener('sessionstart', (e) => {
                 this.webXRActive = true;
+                before = this.camera.clone();
             });
             this.renderer.xr.addEventListener('sessionend', (e) => {
                 this.webXRActive = false;
+                if (before && this.camera) this.camera.copy(before);
+                before = null;
             });
             this.renderer.xr.enabled = true;
             this.camera.position.copy(this.initialCameraPosition);
@@ -12610,7 +12617,9 @@ class Viewer {
     }
 
     setupControls() {
-        if (this.useBuiltInControls && this.webXRMode === WebXRMode.None) {
+        // Local patch: also with WebXR enabled. Without a session (Android Chrome offers VR on any phone) the page is an
+        // ordinary one, and without controls its camera could not be moved.
+        if (this.useBuiltInControls) {
             if (!this.usingExternalCamera) {
                 this.perspectiveControls = new OrbitControls(this.perspectiveCamera, this.renderer.domElement);
                 this.orthographicControls = new OrbitControls(this.orthographicCamera, this.renderer.domElement);
@@ -12639,7 +12648,7 @@ class Viewer {
     }
 
     setupEventHandlers() {
-        if (this.useBuiltInControls && this.webXRMode === WebXRMode.None) {
+        if (this.useBuiltInControls) {
             this.mouseMoveListener = this.onMouseMove.bind(this);
             this.renderer.domElement.addEventListener('pointermove', this.mouseMoveListener, false);
             this.mouseDownListener = this.onMouseDown.bind(this);
@@ -13861,8 +13870,15 @@ class Viewer {
 
         if (!this.initialized || !this.splatRenderReady || this.isDisposingOrDisposed()) return;
 
-        if (this.controls) {
+        if (this.controls && !this.webXRActive) {
+            // Local patch: damping is per frame, so under 60 fps the camera lagged behind the finger, seconds on a slow phone.
+            const now = getCurrentTime();
+            const frames = Math.min(Math.max((now - (this.lastControlsUpdate ?? now)) * 60, 1), 60);
+            this.lastControlsUpdate = now;
+            const damping = this.controls.dampingFactor;
+            this.controls.dampingFactor = 1 - Math.pow(1 - damping, frames);
             this.controls.update();
+            this.controls.dampingFactor = damping;
             if (this.camera.isOrthographicCamera && !this.usingExternalCamera) {
                 Viewer.setCameraPositionFromZoom(this.camera, this.camera, this.controls);
             }
