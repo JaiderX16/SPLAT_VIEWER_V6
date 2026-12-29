@@ -325,11 +325,41 @@
   background-color: var(--lg-surface);
 }
 
-/* On a short screen the tools scroll instead of being cut off. */
+/* On a short screen (most Android phones, with the address bar) the tools do not fit in one column: they go in
+   several, all in sight. They only scroll if even that is not enough. */
 @media (max-height: 760px) {
+  .msv .lg-splat-viewer-toolbar:has(> .lg-splat-viewer-toolbar-panel[data-open]) {
+    align-items: flex-end; /* the toggle stays where it was */
+  }
   .msv .lg-splat-viewer-toolbar-panel[data-open] {
-    max-height: calc(100dvh - 7rem);
+    display: grid;
+    grid-template-columns: repeat(var(--tools-columns, 2), auto);
+    max-height: calc(100dvh - 6rem);
     overflow-y: auto;
     scrollbar-width: none;
+  }
+  .msv .lg-splat-viewer-toolbar-panel[data-open] > .lg-splat-viewer-toolbar-section {
+    display: contents;
+  }
+  .msv .lg-splat-viewer-toolbar-panel[data-open] .lg-splat-viewer-toolbar-separator {
+    display: none;
+  }
+}
+/* What stands beside the tools makes room for the wider bar. */
+@media (max-height: 760px) {
+  .msv:has(.lg-splat-viewer-toolbar-panel[data-open]) .beside-tools {
+    right: var(--tools-room, 8.5rem);
+    left: auto;
+    translate: none;
+    transform: none;
+  }
+}
+/* A phone on its side. */
+@media (max-height: 460px) {
+  .msv {
+    --tools-room: 17.5rem;
+  }
+  .msv .lg-splat-viewer-toolbar-panel[data-open] {
+    --tools-columns: 5;
   }
 }

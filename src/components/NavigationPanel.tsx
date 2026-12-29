@@ -187,7 +187,7 @@ export default function NavigationPanel({ settings, onChange, onClose, embedded 
     <section
       aria-label="Navegación"
       // pad 12 + list row r28 = 40
-      className="absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass isolate rounded-[40px] p-3 w-[min(340px,calc(100vw-7rem))] max-h-[calc(100%-2rem)] overflow-y-auto"
+      className="beside-tools absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass isolate rounded-[40px] p-3 w-[min(340px,calc(100vw-7rem))] max-h-[calc(100%-2rem)] overflow-y-auto"
     >
       <div className="flex items-center justify-between mb-2 pl-2">
         <span className="flex items-center gap-2 text-sm font-semibold text-[color:var(--lg-foreground)]">

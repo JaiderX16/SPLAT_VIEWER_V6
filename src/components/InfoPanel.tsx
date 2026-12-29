@@ -30,7 +30,7 @@ const InfoPanel: React.FC<InfoPanelProps> = ({ info, visible, onToggle, embedded
   if (!info) {
     if (embedded) return <p className="px-1 text-sm text-[color:var(--lg-muted)]">No hay escena cargada</p>;
     return (
-      <div className="absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass panel isolate text-[color:var(--lg-muted)] text-sm min-w-[280px]">
+      <div className="beside-tools absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass panel isolate text-[color:var(--lg-muted)] text-sm min-w-[280px]">
         <div className="flex items-center justify-between mb-2 pl-2">
           <span className="font-semibold text-[color:var(--lg-foreground)]">Escena</span>
           <Button onClick={onToggle} variant="ghost" size="icon" className="h-8 w-8 rounded-full text-[color:var(--lg-muted)] hover:text-[color:var(--lg-foreground)] hover:bg-[color:var(--lg-hover)]">
@@ -123,7 +123,7 @@ const InfoPanel: React.FC<InfoPanelProps> = ({ info, visible, onToggle, embedded
   if (embedded) return rows;
 
   return (
-    <div className="absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass panel isolate text-[color:var(--lg-foreground)] text-sm min-w-[280px]">
+    <div className="beside-tools absolute top-4 right-[5.5rem] md:top-6 md:right-[6.5rem] z-40 glass panel isolate text-[color:var(--lg-foreground)] text-sm min-w-[280px]">
       <div className="flex items-center justify-between mb-2 pl-2">
         <span className="font-semibold text-[color:var(--lg-foreground)] flex items-center gap-2">
           <Grid3X3 className="w-4 h-4 text-[color:var(--lg-fill)]" />

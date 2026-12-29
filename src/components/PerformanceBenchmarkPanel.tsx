@@ -126,7 +126,7 @@ export default function PerformanceBenchmarkPanel({ info, visible, onExpand }: P
         label="Rendimiento"
         expandLabel="Ver benchmark completo"
         onExpand={() => (onExpand ? onExpand() : setExpanded(true))}
-        className="absolute left-1/2 top-4 z-[240] -translate-x-1/2 md:top-6 md:right-[6.5rem] md:left-auto md:translate-x-0"
+        className="beside-tools absolute left-1/2 top-4 z-[240] -translate-x-1/2 md:top-6 md:right-[6.5rem] md:left-auto md:translate-x-0"
       />
     );
   }
@@ -134,7 +134,7 @@ export default function PerformanceBenchmarkPanel({ info, visible, onExpand }: P
   return (
     <section
       aria-label="Benchmark de rendimiento Web 3D 2026"
-      className="absolute left-3 right-[5.5rem] top-4 z-[240] glass panel isolate text-[color:var(--lg-foreground)] md:left-auto md:top-6 md:right-[6.5rem] md:w-[360px]"
+      className="beside-tools absolute left-3 right-[5.5rem] top-4 z-[240] glass panel isolate text-[color:var(--lg-foreground)] md:left-auto md:top-6 md:right-[6.5rem] md:w-[360px]"
     >
       <div className="mb-3 flex items-start justify-between gap-3 px-2 pt-1">
         <div className="min-w-0">
