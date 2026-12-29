@@ -40,10 +40,12 @@ export default defineConfig(({ command, mode }) => {
     headers: crossOriginIsolationHeaders,
   },
   resolve: {
-    // glisse is a linked folder with a React of its own (package.json): everything has to use this one.
+    // Liquid/ may have a React of its own installed, for its tests and site: everything here has to use this one.
     dedupe: ['react', 'react-dom'],
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      // Glisse, the interface's components, straight from its source: nothing to build first.
+      "glisse": path.resolve(__dirname, "./Liquid/src/index.ts"),
       // Use our vendored, already-patched copy of GaussianSplats3D instead of the
       // npm package, so no postinstall patch step is needed at deploy time.
       "@mkkellogg/gaussian-splats-3d": path.resolve(

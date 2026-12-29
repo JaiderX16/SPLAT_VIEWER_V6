@@ -105,13 +105,8 @@ Both renderers implement `SplatViewerHandle` (`src/lib/viewerHandle.ts`), so the
 
 ## Getting started
 
-The interface uses [Glisse](https://github.com/JaiderX16/Liquid) from a folder next to this one (`../Liquid`). Build it
-first, and again whenever it changes:
-
-```bash
-git clone https://github.com/JaiderX16/Liquid.git ../Liquid
-npm --prefix ../Liquid install && npm --prefix ../Liquid run build
-```
+The interface uses [Glisse](https://github.com/JaiderX16/Liquid), whose source is in `Liquid/` and is compiled with the
+viewer: there is nothing to build first, and changes to it show at once in development.
 
 ```bash
 npm install
