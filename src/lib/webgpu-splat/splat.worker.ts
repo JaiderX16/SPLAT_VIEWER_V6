@@ -153,8 +153,9 @@ let nodeMinRadius = new Float32Array(0);
 let budgetPx = 0;
 /** Whether last sort came near its budget: the next walk then counts what larger merge sizes would list. */
 let nearBudget = false;
-/** Least share of the budget a merge size kept while moving must fill. */
-const HOLD_FILL = 0.9;
+/** Shares of the budget a merge size kept while moving may list: a second walk costs more than what this is off. */
+const HOLD_LEAST = 0.85;
+const HOLD_MOST = 1.05;
 
 let pendingSort: { viewProj: Float32Array; view: Float32Array; lod: LodParams; frustum: FrustumParams | null } | null = null;
 /** Nodes to draw: leaves, whose splats are drawn one by one, and MERGED ones. */
@@ -292,7 +293,9 @@ function reset() {
   retired = [];
   nodeData = new Float32Array(0);
   nodeInts = new Int32Array(0);
+  nodeMinRadius = new Float32Array(0);
   budgetPx = 0;
+  nearBudget = false;
   listNode = new Uint32Array(0);
   listUntil = new Uint8Array(0);
   runScratch = new Uint32Array(0);
@@ -400,9 +403,9 @@ async function load({ url, format, alphaThreshold, transform, room }: Extract<Ma
   const mergedBase = Math.ceil(splatCount / BLOCK_SPLATS) * BLOCK_SPLATS;
   sendSplats(mergedBase, 0, tree.nodes, tree.mean, tree.scales, tree.quats, tree.colors, false);
   // The tree's nodes are runs of splats in Morton order: put them in that order, here and on the GPU.
-  const sorted = inOrder({ count: splatCount, positions, scales, quats, colors }, tree.perm);
+  const sorted = tree.splats;
   positions = sorted.positions;
-  alphas = Uint8Array.from(sorted.colors, (c) => c >>> 24);
+  alphas = alphasOf(sorted.colors);
   // One message: with only part of the splats replaced, the scene would be drawn with holes.
   sendSplats(0, 0, splatCount, positions, sorted.scales, sorted.quats, sorted.colors, false);
   roots = [addTree(tree, 0, mergedBase, false)];
@@ -420,6 +423,13 @@ function dropFaint(s: SplatArrays, threshold: number): SplatArrays {
   const kept: number[] = [];
   for (let i = 0; i < s.count; i++) if (s.colors[i] >>> 24 >= threshold) kept.push(i);
   return kept.length === s.count ? s : inOrder(s, Uint32Array.from(kept));
+}
+
+/** Opacity (0–255) of each rgba. */
+function alphasOf(rgba: Uint32Array) {
+  const out = new Uint8Array(rgba.length);
+  for (let i = 0; i < out.length; i++) out[i] = rgba[i] >>> 24;
+  return out;
 }
 
 /** Splats `index[0]`, `index[1]`… of `s`. */
@@ -534,10 +544,11 @@ function coarsest(i: number): SplatArrays {
 
 /** Builds the tree of a part's splats and sends them to the GPU, where there is room. */
 function addPart(s: SplatArrays, coarse: boolean) {
-  const own = Float32Array.from({ length: s.count }, (_, i) => splatRadius(s, i));
+  const own = new Float32Array(s.count);
+  for (let i = 0; i < s.count; i++) own[i] = splatRadius(s, i);
   const [origin, size] = sceneBox(s.positions, s.count);
   const tree = buildLod(s.positions, s.scales, s.quats, s.colors, own, s.count, origin, size);
-  const sorted = inOrder(s, tree.perm);
+  const sorted = tree.splats;
   const place = (count: number): [number, number] => {
     const length = Math.ceil(count / BLOCK_SPLATS) * BLOCK_SPLATS;
     return [gpuRanges.take(length), length];
@@ -546,7 +557,7 @@ function addPart(s: SplatArrays, coarse: boolean) {
   const [[first], [merged]] = gpu;
   sendSplats(first, 0, s.count, sorted.positions, sorted.scales, sorted.quats, sorted.colors, false);
   sendSplats(merged, 0, tree.nodes, tree.mean, tree.scales, tree.quats, tree.colors, false);
-  const picks: PickSplats = { count: s.count, positions: sorted.positions, alphas: Uint8Array.from(sorted.colors, (c) => c >>> 24) };
+  const picks: PickSplats = { count: s.count, positions: sorted.positions, alphas: alphasOf(sorted.colors) };
   const root = addTree(tree, first, merged, coarse);
   return { root, picks, gpu, nodes: [root, tree.nodes] as Part['nodes'] };
 }
@@ -707,10 +718,9 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
    * cull splat by splat. `counting` also counts what each larger merge size would list (histogram, listUntil,
    * openNode): a node's merged splat stands in for it from its own size on screen up to the smallest of its
    * ancestors', and its splats (or children) are listed below that. Without it, a node that is listed whole
-   * whatever its children say goes in as one stretch of splats, and the walk stops once past the budget.
+   * whatever its children say goes in as one stretch of splats, and the walk stops once past `limit`.
    */
-  const walk = (px: number, counting: boolean) => {
-    const limit = counting || lod.budget === 0 ? Infinity : lod.budget;
+  const walk = (px: number, counting: boolean, limit = Infinity) => {
     listed = splats = offscreen = underground = occluded = merged = opened = 0;
     if (counting) histogram.fill(0);
     const s = nodeData, ints = nodeInts;
@@ -835,8 +845,9 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
   const hold = counting && lod.moving && budgetPx > lod.minPx;
   let px = hold ? budgetPx : lod.minPx;
   if (hold || !counting) {
-    walk(px, false);
-    counting = lod.budget > 0 && (splats > lod.budget || (hold && splats < lod.budget * HOLD_FILL));
+    const most = lod.budget === 0 ? Infinity : lod.budget * (hold ? HOLD_MOST : 1);
+    walk(px, false, most);
+    counting = splats > most || (hold && splats < lod.budget * HOLD_LEAST);
   }
   if (counting) {
     px = Math.max(lod.minPx, budgetPx * 0.9);

@@ -58,6 +58,14 @@ check(slid[0] < 3 - body.radius + tol && near(slid[2], 0.5), `se desliza por la 
 const dir: Vec3 = [0.6, 0.8, 0]; // desde los ojos hacia el suelo, por delante
 const hit = grid.raycast([-2, -1.65, 1], dir);
 check(!!hit && near(hit[1], 0) && near(hit[0], -2 + (1.65 / 0.8) * 0.6), `el rayo toca el suelo (${hit?.map((c) => c.toFixed(2)).join(', ')})`);
+// Un clic desde los ojos hacia el suelo: sin splat bajo el cursor, con uno detrás del suelo, con el bueno y con el suelo pegado a la cámara.
+const eye: Vec3 = [-2, -1.65, 1], along = (t: number): Vec3 => [eye[0] + dir[0] * t, eye[1] + dir[1] * t, eye[2] + dir[2] * t];
+const floorAt = 1.65 / 0.8;
+check(near(grid.surface(eye, dir, 0.25, null)?.[1] ?? NaN, 0), 'un clic sin splat bajo el cursor llega a la superficie');
+check(near(grid.surface(eye, dir, 0.25, along(floorAt + 1))?.[1] ?? NaN, 0), 'un clic no atraviesa el suelo hasta un splat de detrás');
+const object = along(floorAt - 0.5);
+check(grid.surface(eye, dir, 0.25, object) === object, 'un splat por delante de la superficie se respeta');
+check(grid.surface(along(floorAt - 0.2), dir, 0.25, null)?.[1] !== 0, 'lo que está pegado a la cámara no cuenta');
 const spot = grid.findStand([0, -1, 0], 0, body, 3);
 check(!!spot && grid.bodyFree(spot, body) && near(spot[1], 0), `aterriza en el suelo aunque haya una mesa debajo (${spot?.map((c) => c.toFixed(2)).join(', ')})`);
 const inside = grid.findStand([3.6, -1, 0], 0, body, 3);

@@ -45,7 +45,8 @@ export function distanceQuantiles(positions: Float32Array, count: number) {
   const stride = Math.max(1, Math.floor(count / REVEAL_SAMPLES));
   const dist = new Float32Array(Math.ceil(count / stride));
   for (let i = 0, k = 0; i < count; i += stride, k++) {
-    dist[k] = Math.hypot(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
+    const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+    dist[k] = Math.sqrt(x * x + y * y + z * z);
   }
   dist.sort();
   return Float32Array.from({ length: steps + 1 }, (_, i) => dist[Math.round((i / steps) * (dist.length - 1))]);

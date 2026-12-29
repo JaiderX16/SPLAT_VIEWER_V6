@@ -114,6 +114,8 @@ const VISIBLE_MOTION = 0.01;
 const CLICK_MAX_MOVE_PX = 5;
 const TAP_MAX_MOVE_PX = 10;
 const CLICK_MAX_MS = 500;
+/** Clicks go through what is closer to the eye than this (a blur against the camera): there is nowhere to fly to. */
+const CLICK_NEAR = 0.25;
 /** Interior without a collision grid: how often the ground under the eye is re-probed while moving. */
 const GROUND_PROBE_MS = 150;
 /** Entering interior from orbit lands this far (x scene scale) back from the pivot, facing it. */
@@ -1290,7 +1292,7 @@ export class SplatRenderer {
       h,
     );
     // Interior taps hit the collision grid (also semi-transparent floors); otherwise the splat pick.
-    const point = this.controls.raycast(ray.origin, ray.dir) ?? (await this.pick(ray));
+    const point = this.controls.raycast(ray.origin, ray.dir) ?? this.surfaceAt(ray, await this.pick({ ...ray, near: CLICK_NEAR }));
     if (!point || token !== this.navToken) return;
     if (this.controls.mode !== 'orbit') {
       this.controls.walkTo(point);
@@ -1300,10 +1302,14 @@ export class SplatRenderer {
     const eye = this.controls.getPosition();
     const toEye = vec3.sub(eye, point);
     const dist = vec3.length(toEye);
-    if (dist < 0.2) return;
     const end = Math.max(dist * TRAVEL_DISTANCE_FACTOR, this.controls.limits.minDistance);
     this.controls.travelTo(point, vec3.add(point, vec3.scale(toEye, end / dist)), TRAVEL_MS);
     this.onNavigate?.({ x: cssX, y: cssY, kind: 'scene' });
+  }
+
+  /** What a click hits, given the splat picked along it: the pick alone misses smooth walls and tables (collision.ts). */
+  private surfaceAt(ray: Ray, picked: Vec3 | null): Vec3 | null {
+    return this.ground ? this.ground.surface(ray.origin, ray.dir, CLICK_NEAR, picked) : picked;
   }
 
   /** Click in the editor view: glide the orbit pivot there, keeping the view angle. */

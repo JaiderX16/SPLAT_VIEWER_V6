@@ -77,39 +77,48 @@ export function quatMatrix(bytes: number, out: Float64Array) {
   return out;
 }
 
+/** `decompose`'s matrices, kept between calls: it runs for every tree node. */
+const a = new Float64Array(9), v = new Float64Array(9);
+
+/** Jacobi rotation that clears a[p][q]. */
+function rotate(p: number, q: number) {
+  const apq = a[p * 3 + q];
+  if (apq === 0) return;
+  const tau = (a[q * 3 + q] - a[p * 3 + p]) / (2 * apq);
+  const t = (tau >= 0 ? 1 : -1) / (Math.abs(tau) + Math.sqrt(tau * tau + 1));
+  const c = 1 / Math.sqrt(t * t + 1), s = t * c;
+  for (let k = 0; k < 9; k += 3) {
+    const kp = a[k + p], kq = a[k + q];
+    a[k + p] = c * kp - s * kq;
+    a[k + q] = s * kp + c * kq;
+  }
+  for (let k = 0; k < 3; k++) {
+    const pk = a[p * 3 + k], qk = a[q * 3 + k];
+    a[p * 3 + k] = c * pk - s * qk;
+    a[q * 3 + k] = s * pk + c * qk;
+  }
+  for (let k = 0; k < 9; k += 3) {
+    const kp = v[k + p], kq = v[k + q];
+    v[k + p] = c * kp - s * kq;
+    v[k + q] = s * kp + c * kq;
+  }
+}
+
 /**
  * Scales (√ eigenvalues) and rotation (quaternion bytes) of a covariance Σ = R S² Rᵀ, by cyclic Jacobi:
  * a scene transform with a non-uniform scale, or a merged LOD splat, ends up as a plain covariance.
  * Writes σx, σy, σz into `scales` at `at` and returns the quaternion bytes.
  */
 export function decompose(c00: number, c01: number, c02: number, c11: number, c12: number, c22: number, scales: Float32Array, at: number) {
-  const a = [c00, c01, c02, c01, c11, c12, c02, c12, c22];
-  const v = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  a[0] = c00; a[1] = a[3] = c01; a[2] = a[6] = c02; a[4] = c11; a[5] = a[7] = c12; a[8] = c22;
+  v[0] = v[4] = v[8] = 1;
+  v[1] = v[2] = v[3] = v[5] = v[6] = v[7] = 0;
   for (let sweep = 0; sweep < 16; sweep++) {
     const off = a[1] * a[1] + a[2] * a[2] + a[5] * a[5];
     if (off <= 1e-24 * (a[0] * a[0] + a[4] * a[4] + a[8] * a[8])) break;
-    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
-      const apq = a[p * 3 + q];
-      if (apq === 0) continue;
-      const tau = (a[q * 3 + q] - a[p * 3 + p]) / (2 * apq);
-      const t = (tau >= 0 ? 1 : -1) / (Math.abs(tau) + Math.sqrt(tau * tau + 1));
-      const c = 1 / Math.sqrt(t * t + 1), s = t * c;
-      for (let k = 0; k < 3; k++) {
-        const kp = a[k * 3 + p], kq = a[k * 3 + q];
-        a[k * 3 + p] = c * kp - s * kq;
-        a[k * 3 + q] = s * kp + c * kq;
-      }
-      for (let k = 0; k < 3; k++) {
-        const pk = a[p * 3 + k], qk = a[q * 3 + k];
-        a[p * 3 + k] = c * pk - s * qk;
-        a[q * 3 + k] = s * pk + c * qk;
-      }
-      for (let k = 0; k < 3; k++) {
-        const kp = v[k * 3 + p], kq = v[k * 3 + q];
-        v[k * 3 + p] = c * kp - s * kq;
-        v[k * 3 + q] = s * kp + c * kq;
-      }
-    }
+    rotate(0, 1);
+    rotate(0, 2);
+    rotate(1, 2);
   }
   // A rotation, not a reflection: flip the last axis if needed (the Gaussian is symmetric).
   const det = v[0] * (v[4] * v[8] - v[5] * v[7]) - v[1] * (v[3] * v[8] - v[5] * v[6]) + v[2] * (v[3] * v[7] - v[4] * v[6]);

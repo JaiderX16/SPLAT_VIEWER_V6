@@ -22,5 +22,5 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["vite.config.ts", "scripts", "src/lib/webgpu-splat/parts.check.ts"]
+  "include": ["vite.config.ts", "scripts", "src/lib/webgpu-splat/parts.check.ts", "src/lib/webgpu-splat/worker.check.ts"]
 }
