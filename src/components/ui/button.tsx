@@ -13,7 +13,7 @@ const buttonVariants = cva(
         destructive:
           "bg-[color:var(--lg-destructive)] text-white hover:brightness-95",
         outline:
-          "border border-[color:var(--lg-surface-edge)] bg-[color:var(--lg-field-glass)] shadow-xs hover:bg-[color:var(--lg-field-glass-active)] hover:text-[color:var(--lg-foreground)]",
+          "border border-[color:var(--glass-border)] bg-[color:var(--lg-field-glass)] shadow-xs hover:bg-[color:var(--lg-field-glass-active)] hover:text-[color:var(--lg-foreground)]",
         secondary:
           "bg-[color:var(--lg-within)] text-[color:var(--lg-foreground)] hover:bg-[color:var(--lg-selection)]",
         ghost:

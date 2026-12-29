@@ -1,7 +1,9 @@
 import { forwardRef, lazy, Suspense, useImperativeHandle, useRef, useState, useCallback, useEffect } from 'react';
 import WebGPUSplatViewer from '@/components/WebGPUSplatViewer';
 import ProgressiveLoader, { type ProgressiveLoadState } from '@/components/ProgressiveLoader';
-import SceneUploader, { type LoadOptions } from '@/components/SceneUploader';
+import SceneUploader, { DEFAULT_LOAD_OPTIONS, type LoadOptions } from '@/components/SceneUploader';
+import SceneConverter from '@/components/SceneConverter';
+import { useSceneConverter } from '@/hooks/useSceneConverter';
 import InfoPanel, { type SceneInfo } from '@/components/InfoPanel';
 import PerformanceBenchmarkPanel, { BenchmarkDetails, type PerformanceBenchmarkInfo } from '@/components/PerformanceBenchmarkPanel';
 import AdvancedControlsPanel from '@/components/AdvancedControlsPanel';
@@ -48,6 +50,7 @@ import {
   Menu,
   X,
   Glasses,
+  Layers,
 } from 'lucide-react';
 
 // The WebGL fallback (three.js + GaussianSplats3D, ~1 MB) is only downloaded
@@ -169,7 +172,7 @@ function forcedBackend(): RenderBackend | null {
 type BackendState = RenderBackend | 'detecting';
 
 /** Dock panels that phones show inside the bottom sheet. */
-type MobilePanel = 'info' | 'navigation' | 'advanced' | 'benchmark';
+type MobilePanel = 'info' | 'navigation' | 'advanced' | 'benchmark' | 'convert';
 
 interface SplatViewerProps {
   /** Show the sidebar, dock and panels (default). Off: just the scene; keyboard shortcuts still work. */
@@ -219,6 +222,8 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   const [benchmarkInfo, setBenchmarkInfo] = useState<PerformanceBenchmarkInfo | null>(null);
   const [benchmarkVisible, setBenchmarkVisible] = useState(true);
   const [showUploader, setShowUploader] = useState(false);
+  const [showConverter, setShowConverter] = useState(false);
+  const converter = useSceneConverter();
   const [pointCloudMode, setPointCloudMode] = useState(false);
   const [activeScene, setActiveScene] = useState<string>('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -427,6 +432,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   const panelsVisible = infoVisible || benchmarkVisible || mobilePanel === 'info' || mobilePanel === 'benchmark';
   useEffect(() => {
     if (!hasScene || !panelsVisible) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the stats of the viewer, outside React
     updateSceneInfo();
     const interval = setInterval(updateSceneInfo, 250);
     return () => clearInterval(interval);
@@ -481,14 +487,24 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     });
   }, []);
 
+  // Encuadre y calidad del visor incrustado: se leen al cargar. Este efecto va antes que el que carga `src`.
+  const lodQuality = quality ?? (showUI ? undefined : 'high');
+  const framingRef = useRef(framing);
+  const lodQualityRef = useRef<LodQuality | undefined>(lodQuality);
+  useEffect(() => {
+    framingRef.current = framing;
+    lodQualityRef.current = lodQuality;
+  }, [framing, lodQuality]);
+
   const loadScene = useCallback(async (url: string, options?: Partial<LoadOptions> & { framing?: CameraFraming }, nameHint = url) => {
     if (isLoading || backend === 'detecting') return; // no overlapping loads
 
-    // The WebGPU renderer handles .splat; other formats use the WebGL fallback.
+    // The WebGPU renderer handles .splat, .spz and .lods; other formats use the WebGL fallback.
     const format = resolveFormat(options?.format, nameHint);
     const wanted: RenderBackend =
-      webgpuAvailableRef.current && forcedBackend() !== 'webgl' && (format === 'splat' || format === 'auto')
-        && !vrSupportedRef.current
+      webgpuAvailableRef.current && forcedBackend() !== 'webgl' && format !== 'ply' && format !== 'ksplat'
+        // VR needs the WebGL viewer, which cannot read scenes in parts.
+        && (!vrSupportedRef.current || format === 'lods')
         ? 'webgpu'
         : 'webgl';
 
@@ -500,6 +516,8 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     } catch (e) {
       console.error('Error removing previous scene:', e);
     }
+    // The previous local file: a .lods keeps reading its file while it is on screen, so it is only released here.
+    if (activeObjectUrlRef.current !== url) revokeActiveObjectUrl();
     setHasScene(false);
     setSceneInfo(null);
     setBenchmarkInfo(null);
@@ -526,30 +544,23 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     } catch (e) {
       handleError(e instanceof Error ? e : new Error(String(e)));
     }
-  }, [applyNavigation, backend, editorView, getViewer, handleError, isLoading, pointCloudMode]);
+  }, [applyNavigation, backend, editorView, getViewer, handleError, isLoading, pointCloudMode, revokeActiveObjectUrl]);
 
   const handleLoadFile = useCallback(async (file: File, options: LoadOptions) => {
-    const url = URL.createObjectURL(file);
+    if (isLoading || backend === 'detecting') return;
     revokeActiveObjectUrl();
+    const url = URL.createObjectURL(file);
     activeObjectUrlRef.current = url;
     setShowUploader(false);
     setMobileSheetState('idle');
-    try {
-      await loadScene(url, options, file.name);
-    } finally {
-      if (activeObjectUrlRef.current === url) {
-        URL.revokeObjectURL(url);
-        activeObjectUrlRef.current = null;
-      }
-    }
-  }, [loadScene, revokeActiveObjectUrl]);
+    await loadScene(url, options, file.name);
+  }, [backend, isLoading, loadScene, revokeActiveObjectUrl]);
 
   const handleLoadURL = useCallback(async (url: string, options: LoadOptions) => {
-    revokeActiveObjectUrl();
     setShowUploader(false);
     setMobileSheetState('idle');
     await loadScene(url, options);
-  }, [loadScene, revokeActiveObjectUrl]);
+  }, [loadScene]);
 
   const handleRemoveScene = useCallback(async () => {
     if (!viewerRef.current) return;
@@ -574,17 +585,12 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     viewerRef.current?.resetCamera();
   }, [applyNavigation]);
 
-  // Encuadre y calidad del visor incrustado: se leen al cargar `src`.
-  const framingRef = useRef(framing);
-  framingRef.current = framing;
-  const lodQualityRef = useRef<LodQuality | undefined>(quality ?? (showUI ? undefined : 'high'));
-  lodQualityRef.current = quality ?? (showUI ? undefined : 'high');
-
   const autoLoadedRef = useRef<string | null>(null);
   useEffect(() => {
     // Mientras otra escena carga, espera: loadScene descarta cargas solapadas y este `src` se perdería.
     if (!src || backend === 'detecting' || isLoading || autoLoadedRef.current === src) return;
     autoLoadedRef.current = src;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts the load `src` asks for
     void loadScene(src, { progressiveLoad: true, framing: framingRef.current ?? undefined }).then(() => {
       // First-person modes probe the ground, so they wait for the whole scene.
       if (initialNavigation === 'orbit' || autoLoadedRef.current !== src) return;
@@ -650,7 +656,13 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [applyNavigation]);
 
+  // Straight to the DOM (index.css): the panels lose their blur while the view moves, with no React render.
+  const handleMotion = useCallback((moving: boolean) => {
+    appRef.current?.toggleAttribute('data-moving', moving);
+  }, []);
+
   const viewerProps = {
+    onMotion: handleMotion,
     onProgress: handleProgress,
     onLoadStart: handleLoadStart,
     onLoadComplete: handleLoadComplete,
@@ -658,6 +670,18 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     background: sceneBackground,
     theme,
   };
+
+  const sceneConverter = (
+    <SceneConverter
+      state={converter.state}
+      onConvert={converter.convert}
+      onReset={converter.reset}
+      onView={backend === 'webgpu' && !isLoading ? (file) => {
+        setShowConverter(false);
+        void handleLoadFile(file, DEFAULT_LOAD_OPTIONS);
+      } : null}
+    />
+  );
 
   const toggleSceneBackground = () => setSceneBgOverride(sceneLight ? 'dark' : 'light');
 
@@ -682,6 +706,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       ),
     },
     benchmark: { title: 'Rendimiento', content: <BenchmarkDetails info={benchmarkInfo} embedded /> },
+    convert: { title: 'Convertir a .lods', content: sceneConverter },
   };
 
   const viewerToolSections: SplatViewerToolbarSection[] = [
@@ -801,6 +826,13 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
           }
         },
       },
+      {
+        id: 'convert',
+        label: 'Convertir una escena a .lods',
+        title: 'Convertir a .lods',
+        icon: <Layers />,
+        onSelect: () => (isMobile ? openMobilePanel('convert') : setShowConverter(true)),
+      },
     ],
     ...(hasScene
       ? [[{
@@ -855,6 +887,15 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
             </DialogContent>
           </Dialog>
 
+          {/* ── Converter Dialog ── */}
+          <Dialog open={showConverter} onOpenChange={setShowConverter}>
+            <DialogContent aria-describedby={undefined} className="glass glass-strong panel isolate !rounded-[var(--ui-panel-radius)] text-[color:var(--lg-foreground)] max-w-2xl max-h-[90vh] overflow-y-auto p-6">
+              <DialogHeader>
+                <DialogTitle className="text-[color:var(--lg-foreground)] font-semibold tracking-tight">Convertir a .lods</DialogTitle>
+              </DialogHeader>
+              {sceneConverter}
+            </DialogContent>
+          </Dialog>
         </>
       )}
 

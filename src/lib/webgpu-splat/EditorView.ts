@@ -1,5 +1,6 @@
 import { draw } from 'vgpu';
-import type { Draw, Frame, Gpu, Surface } from 'vgpu';
+import type { Draw, Frame, Gpu, StorageBuffer, Surface } from 'vgpu';
+import type { QuadGeometry } from './quads';
 import splatShader from './splat.wgsl';
 import helpersShader from './helpers.wgsl';
 import overlayShader from './overlay.wgsl';
@@ -23,7 +24,8 @@ export interface MainCameraState {
   distance: number;
   splatScale: number;
   pointCloud: boolean;
-  visibleCount: number;
+  /** Indirect arguments of the splat draw; null with nothing to draw. */
+  drawArgs: StorageBuffer | null;
 }
 
 export interface PixelRect {
@@ -71,12 +73,12 @@ export class EditorView {
   private readonly viewProj = new Float32Array(16);
   private aspect = 1;
 
-  constructor(gpu: Gpu, up: Vec3) {
+  constructor(gpu: Gpu, up: Vec3, quads: QuadGeometry) {
     this.up = up;
     // Default: an elevated three-quarter vantage point, "above" according to the scene's up.
     this.forward0 = vec3.normalize(vec3.sub([1, 0, 1], vec3.scale(up, vec3.dot([1, 0, 1], up))));
     this.right0 = vec3.cross(up, this.forward0);
-    this.splatDraw = draw(gpu, { label: 'editor-splats', shader: splatShader, vertices: 6, instances: 0, blend: 'premultiplied' });
+    this.splatDraw = draw(gpu, { label: 'editor-splats', shader: splatShader, geometry: quads, instances: 0, blend: 'premultiplied' });
     this.gridDraw = draw(gpu, {
       label: 'editor-grid',
       shader: helpersShader,
@@ -106,8 +108,8 @@ export class EditorView {
     });
   }
 
-  bindBuffers(splats: GPUBuffer, order: GPUBuffer, blocks: GPUBuffer) {
-    this.splatDraw.set({ splats, order, blocks });
+  bindBuffers(splats: GPUBuffer, order: GPUBuffer, blocks: GPUBuffer, drawArgs: StorageBuffer) {
+    this.splatDraw.set({ splats, order, blocks, drawArgs });
   }
 
   compile(surf: Surface) {
@@ -188,7 +190,7 @@ export class EditorView {
       (pass) => {
         pass.draw(this.backgroundDraw);
         pass.draw(this.gridDraw);
-        if (main.visibleCount > 0) pass.draw(this.splatDraw, { instances: main.visibleCount });
+        if (main.drawArgs) pass.draw(this.splatDraw, { indirect: main.drawArgs });
         pass.draw(this.frustumDraw);
         pass.draw(this.gizmoDraw);
       },

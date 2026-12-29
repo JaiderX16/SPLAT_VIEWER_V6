@@ -28,14 +28,14 @@ interface WebGPUSplatViewerProps extends SplatViewerProps {
  * renderer's lifetime; everything performance-sensitive lives outside React.
  */
 const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
-  ({ className = '', onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, background = '#000000', theme = 'dark' }, ref) => {
+  ({ className = '', onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion, background = '#000000', theme = 'dark' }, ref) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const rendererRef = useRef<SplatRenderer | null>(null);
     const readyRef = useRef<Promise<SplatRenderer> | null>(null);
     const hasSceneRef = useRef(false);
     /** Encuadre de la escena cargada: la entrada y «restablecer cámara» vuelven a él. */
     const framingRef = useRef<CameraFraming | null>(null);
-    const callbacks = useRef({ onProgress, onLoadStart, onLoadComplete, onError, onUnsupported });
+    const callbacks = useRef({ onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion });
     // Latest look, read when the renderer finishes initializing.
     const lookRef = useRef({ background, theme });
     // Click-to-navigate feedback rings (CSS only, they never touch the GPU).
@@ -43,8 +43,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
     const markerIdRef = useRef(0);
 
     useEffect(() => {
-      callbacks.current = { onProgress, onLoadStart, onLoadComplete, onError, onUnsupported };
-    }, [onProgress, onLoadStart, onLoadComplete, onError, onUnsupported]);
+      callbacks.current = { onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion };
+    }, [onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onMotion]);
 
     useEffect(() => {
       const canvas = canvasRef.current;
@@ -68,6 +68,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         fovDeg: 50,
         background: lookRef.current.background,
         onError: (error) => callbacks.current.onError?.(error),
+        onMotion: (moving) => callbacks.current.onMotion?.(moving),
         onNavigate: ({ x, y, kind }) => {
           const id = ++markerIdRef.current;
           setMarkers((m) => [...m.slice(-3), { id, x, y, kind }]);
@@ -121,6 +122,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
       getHideNoise: () => rendererRef.current?.getHideNoise() ?? false,
       setCutUnderground: (enabled) => rendererRef.current?.setCutUnderground(enabled),
       getCutUnderground: () => rendererRef.current?.getCutUnderground() ?? false,
+      setAdaptiveQuality: (enabled) => rendererRef.current?.setAdaptiveQuality(enabled),
+      getAdaptiveQuality: () => rendererRef.current?.getAdaptiveQuality() ?? true,
       getSplatBudget: () => rendererRef.current?.getSplatBudget() ?? 0,
       getHideUnseen: () => rendererRef.current?.getHideUnseen() ?? true,
       getLodQuality: () => rendererRef.current?.getLodQuality() ?? 'balanced',
@@ -129,8 +132,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         if (!ready) throw new Error('El visor aún no está listo');
         const renderer = await ready;
         const format = resolveFormat(options.format, path);
-        if (format !== 'splat' && format !== 'auto') {
-          throw new Error(`El renderizador WebGPU solo admite .splat (recibido: .${format})`);
+        if (format === 'ply' || format === 'ksplat') {
+          throw new Error(`El renderizador WebGPU solo admite .splat, .spz y .lods (recibido: .${format})`);
         }
 
         callbacks.current.onLoadStart?.();
@@ -139,6 +142,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         const pose = framingPose(framingRef.current);
         try {
           await renderer.load(path, {
+            format: format === 'auto' ? 'splat' : format,
             alphaThreshold: options.splatAlphaRemovalThreshold ?? DEFAULT_ALPHA_THRESHOLD,
             transform: { position: options.position, rotation: options.rotation, scale: options.scale },
             onProgress: (percent, label, status) => callbacks.current.onProgress?.(percent, label, status),
@@ -194,7 +198,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
           occlusionCulled: renderer.getHideUnseen() ? s.occluded : null,
           undergroundCulled: renderer.getCutUnderground() ? s.underground : null,
           noiseCulled: renderer.getHideNoise() ? s.noisy : null,
-          gpuMs: s.gpuMs,
+          gpuMs: s.gpuMs === null ? null : s.gpuMs + (s.gpuSortMs ?? 0),
           fps: s.fps,
           sortTimeMs: s.sortMs,
           drawCalls: s.drawCalls,
@@ -212,7 +216,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
       setPointCloudMode: (enabled) => rendererRef.current?.setPointCloud(enabled),
       setSplatScale: (scale) => rendererRef.current?.setSplatScale(scale),
       setActiveSphericalHarmonicsDegrees: () => {
-        // `.splat` files carry no spherical harmonics.
+        // `.splat` files carry no spherical harmonics, and those of `.spz` are not drawn.
       },
       resetCamera: () => {
         const controls = rendererRef.current?.controls;

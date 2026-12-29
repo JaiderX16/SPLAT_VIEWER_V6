@@ -8,7 +8,8 @@ export type RenderBackend = 'webgpu' | 'webgl';
 /** Named camera viewpoints, mirroring SuperSplat-style view presets. */
 export type CameraView = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'reset';
 
-export type SceneFormat = 'auto' | 'ply' | 'splat' | 'ksplat' | 'spz';
+/** `lods`: a scene in parts (npm run convert), only for the WebGPU renderer. */
+export type SceneFormat = 'auto' | 'ply' | 'splat' | 'ksplat' | 'spz' | 'lods';
 
 /**
  * How the user moves through the scene: orbit around it, or walk it in first
@@ -149,6 +150,9 @@ export interface SplatViewerHandle {
   /** Quitar lo que hay bajo el suelo de la escena (ruido del escaneo); ausente si el backend no lo admite. */
   setCutUnderground?: (enabled: boolean) => void;
   getCutUnderground?: () => boolean;
+  /** Bajar resolución y splats al mover la cámara, solo si la GPU no da abasto; ausente si el backend no lo admite. */
+  setAdaptiveQuality?: (enabled: boolean) => void;
+  getAdaptiveQuality?: () => boolean;
 }
 
 export interface SplatViewerProps {
@@ -161,6 +165,8 @@ export interface SplatViewerProps {
   background?: string;
   /** UI theme, for chrome the renderer draws itself (editor picture-in-picture). */
   theme?: 'light' | 'dark';
+  /** The view starts or stops moving (WebGPU only). */
+  onMotion?: (moving: boolean) => void;
 }
 
 /** Shared camera framing so both backends open the scene the same way. */
@@ -177,7 +183,7 @@ export const CAMERA = {
 };
 
 export const INTRO = {
-  DURATION_MS: 6000,
+  DURATION_MS: 3500,
   START_DISTANCE: 9.0,
   END_DISTANCE: 2.6,
   SPEED_INTRO: 2.2,
@@ -254,6 +260,6 @@ export function resolveFormat(format: SceneFormat | undefined, nameOrUrl: string
   if (format && format !== 'auto') return format;
   const clean = nameOrUrl.split(/[?#]/)[0].toLowerCase();
   const ext = clean.split('.').pop();
-  if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz') return ext;
+  if (ext === 'ply' || ext === 'splat' || ext === 'ksplat' || ext === 'spz' || ext === 'lods') return ext;
   return 'auto';
 }

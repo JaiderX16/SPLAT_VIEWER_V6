@@ -98,7 +98,8 @@
     /* Reuse Glisse's theme tokens so the viewer chrome follows the same palette. */
     --glass-bg: var(--lg-glass);
     --glass-bg-strong: var(--lg-surface);
-    --glass-border: var(--lg-surface-edge);
+    /* Its own: Glisse draws no edge lines. */
+    --glass-border: color-mix(in srgb, var(--lg-foreground) 10%, transparent);
     --glass-depth: 0 10px 40px -12px var(--lg-shadow);
     --glass-blur: 40px;
     --ui-field: var(--lg-field-glass);
@@ -110,6 +111,12 @@
     --ui-focus: var(--lg-fill);
     --ui-danger-hover-bg: color-mix(in srgb, var(--lg-destructive) 10%, transparent);
     --ui-danger-hover-text: var(--lg-destructive);
+  }
+
+  /* While the view moves the browser would blur the scene again behind every panel, every frame (about 15 % of
+     the frame rate): plain, more opaque glass until it rests. Glisse's own glass, below, does the same. */
+  .msv[data-moving] {
+    --glass-bg: var(--lg-surface);
   }
 }
 
@@ -125,6 +132,10 @@
   }
   .glass-strong {
     background: var(--glass-bg-strong);
+  }
+  .msv[data-moving] .glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .msv #VRButton {
@@ -301,4 +312,24 @@
 
 .msv-sidebar .lg-scroll-area > .lg-scroller {
   display: none;
+}
+
+/* Glisse's glass while the view moves (see .msv[data-moving] above). Its styles are in no layer, so neither are these. */
+.msv[data-moving] :is(.lg-glass, .lg-sidebar-panel.lg-glass)::before,
+.msv[data-moving] :is(.lg-glass, .lg-sidebar-panel.lg-glass, .lg-sheet-panel.lg-glass) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Only what lies straight over the scene: controls inside a panel keep their own tint. */
+.msv[data-moving] .lg-glass:not(.glass .lg-glass, .lg-glass .lg-glass, [data-tint]) {
+  background-color: var(--lg-surface);
+}
+
+/* On a short screen the tools scroll instead of being cut off. */
+@media (max-height: 760px) {
+  .msv .lg-splat-viewer-toolbar-panel[data-open] {
+    max-height: calc(100dvh - 7rem);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
 }

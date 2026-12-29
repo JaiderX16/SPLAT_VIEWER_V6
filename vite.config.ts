@@ -40,6 +40,8 @@ export default defineConfig(({ command, mode }) => {
     headers: crossOriginIsolationHeaders,
   },
   resolve: {
+    // glisse is a linked folder with a React of its own (package.json): everything has to use this one.
+    dedupe: ['react', 'react-dom'],
     alias: {
       "@": path.resolve(__dirname, "./src"),
       // Use our vendored, already-patched copy of GaussianSplats3D instead of the

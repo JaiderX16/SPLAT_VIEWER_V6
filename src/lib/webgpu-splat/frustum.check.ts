@@ -5,7 +5,7 @@
  * pasa `reachesScreen` con el radio que usa el worker, también si la cámara se ha movido `travel` desde el
  * sort. Ejecutar: node src/lib/webgpu-splat/frustum.check.ts
  */
-import { alphaExtent, FOOTPRINT, footprintReaches, frustumTest, nodeReachesScreen, reachesScreen, type FrustumParams, type FrustumTest } from './frustum.ts';
+import { alphaExtent, FOOTPRINT, footprintReaches, frustumTest, nodeInsideScreen, nodeReachesScreen, reachesScreen, type FrustumParams, type FrustumTest } from './frustum.ts';
 import { lookAt, multiply, perspective, type Vec3 } from './math.ts';
 
 let seed = 3;
@@ -192,3 +192,24 @@ console.log(`nodos ${nodes}, descartados ${culled}, descartados con algún splat
 if (nodeWrong > 0) throw new Error(`frustum.ts: ${nodeWrong} nodos visibles descartados`);
 if (culled === 0 || oldWrong === 0) throw new Error('frustum.ts: la prueba de nodos no es sensible');
 console.log('frustum.ts: todo bien');
+
+// Un nodo dentro de la pantalla: ninguno de los que caben en su esfera puede darse por fuera (el recorrido ya no los prueba).
+let insideNodes = 0, lost = 0;
+{
+  const proj = perspective((50 * Math.PI) / 180, 1.6, 0.05, 1000, new Float32Array(16));
+  const view = lookAt([0, 0, 0], [0.3, -0.2, -1], [0, 1, 0], new Float32Array(16));
+  const vp = multiply(proj, view, new Float32Array(16));
+  const clip = (p: number[]) => [0, 1, 3].map((r) => vp[r] * p[0] + vp[r + 4] * p[1] + vp[r + 8] * p[2] + vp[r + 12]);
+  for (let k = 0; k < 200000; k++) {
+    const test = frustumTest({ margin: rand() * 0.4, travel: rand() < 0.5 ? 0 : rand() * 0.3, scaleX: proj[0], scaleY: proj[5] });
+    const p = [rand() * 8 - 4, rand() * 6 - 3, -rand() * 9], half = rand() ** 2 * 2;
+    const [cx, cy, cw] = clip(p);
+    if (cw - 2 * half < 0.05 || !nodeInsideScreen(cx, cy, cw, half, test)) continue;
+    insideNodes++;
+    const dir = [rand() - 0.5, rand() - 0.5, rand() - 0.5], len = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    const [qx, qy, qw] = clip(p.map((v, a) => v + (dir[a] / len) * half * 0.9999));
+    if (!nodeReachesScreen(qx, qy, qw, half * rand(), rand() ** 3 * 0.2, test)) lost++;
+  }
+}
+console.log(`nodos dentro de la pantalla ${insideNodes}, con alguno de los suyos dado por fuera ${lost}`);
+if (insideNodes < 1000 || lost > 0) throw new Error(`frustum.ts: nodeInsideScreen dejó fuera ${lost} de ${insideNodes}`);

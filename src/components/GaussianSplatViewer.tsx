@@ -377,6 +377,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       addSplatScene: async (path: string, options: SceneLoadOptions = {}) => {
         const viewer = viewerRef.current;
         if (!viewer) throw new Error('El visor aún no está listo');
+        if (options.format === 'lods') throw new Error('Las escenas por partes (.lods) necesitan un navegador con WebGPU');
 
         onLoadStartRef.current?.();
 

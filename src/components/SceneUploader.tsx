@@ -2,7 +2,7 @@ import React, { useState, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Link, FileUp, Globe } from 'lucide-react';
-import { DEFAULT_ALPHA_THRESHOLD } from '@/lib/viewerHandle';
+import { DEFAULT_ALPHA_THRESHOLD, type SceneFormat } from '@/lib/viewerHandle';
 
 export interface SceneUploaderProps {
   onLoadFile: (file: File, options: LoadOptions) => void;
@@ -16,11 +16,12 @@ export interface LoadOptions {
   position: [number, number, number];
   rotation: [number, number, number, number];
   scale: [number, number, number];
-  format: 'auto' | 'ply' | 'splat' | 'ksplat' | 'spz';
+  format: SceneFormat;
 }
 
 /** Every upload loads with these; the viewer works out the format from the file name or URL (resolveFormat). */
-const defaultOptions: LoadOptions = {
+// eslint-disable-next-line react-refresh/only-export-components
+export const DEFAULT_LOAD_OPTIONS: LoadOptions = {
   splatAlphaRemovalThreshold: DEFAULT_ALPHA_THRESHOLD,
   progressiveLoad: true,
   position: [0, 0, 0],
@@ -35,12 +36,12 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
 
   const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) onLoadFile(file, defaultOptions);
+    if (file) onLoadFile(file, DEFAULT_LOAD_OPTIONS);
   }, [onLoadFile]);
 
   const handleURLSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
-    if (url.trim()) onLoadURL(url.trim(), defaultOptions);
+    if (url.trim()) onLoadURL(url.trim(), DEFAULT_LOAD_OPTIONS);
   }, [url, onLoadURL]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -57,7 +58,7 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
     e.preventDefault();
     setDragOver(false);
     const file = e.dataTransfer.files?.[0];
-    if (file) onLoadFile(file, defaultOptions);
+    if (file) onLoadFile(file, DEFAULT_LOAD_OPTIONS);
   }, [onLoadFile]);
 
   return (
@@ -69,17 +70,17 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         className={`relative border-2 border-dashed rounded-2xl p-6 text-center transition-all duration-300 cursor-pointer
-          ${dragOver ? 'border-[color:var(--lg-fill)] bg-[color:var(--lg-selection)] scale-[1.02]' : 'border-[color:var(--lg-surface-edge)] bg-[color:var(--lg-within)] hover:border-[color:var(--lg-edge)] hover:bg-[color:var(--lg-hover)]'}
+          ${dragOver ? 'border-[color:var(--lg-fill)] bg-[color:var(--lg-selection)] scale-[1.02]' : 'border-[color:var(--glass-border)] bg-[color:var(--lg-within)] hover:border-[color:var(--lg-muted)] hover:bg-[color:var(--lg-hover)]'}
         `}
       >
         <input
           type="file"
-          accept=".ply,.splat,.ksplat,.spz"
+          accept=".ply,.splat,.ksplat,.spz,.lods"
           onChange={handleFileChange}
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
         />
         <FileUp className="w-10 h-10 mx-auto mb-3 text-[color:var(--lg-muted)]" />
-        <p className="text-[color:var(--lg-foreground)] font-medium mb-1">Suelta aquí un archivo .ply, .splat, .ksplat o .spz</p>
+        <p className="text-[color:var(--lg-foreground)] font-medium mb-1">Suelta aquí un archivo .ply, .splat, .ksplat, .spz o .lods</p>
         <p className="text-[color:var(--lg-muted)] text-sm">o pulsa para elegirlo</p>
       </div>
 
@@ -95,7 +96,7 @@ const SceneUploader: React.FC<SceneUploaderProps> = ({ onLoadFile, onLoadURL, is
             placeholder="https://example.com/scene.splat"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            className="flex-1 h-12 rounded-full px-5 bg-[color:var(--lg-field-glass)] border-[color:var(--lg-surface-edge)] text-[color:var(--lg-foreground)] placeholder:text-[color:var(--lg-placeholder)]"
+            className="flex-1 h-12 rounded-full px-5 bg-[color:var(--lg-field-glass)] border-[color:var(--glass-border)] text-[color:var(--lg-foreground)] placeholder:text-[color:var(--lg-placeholder)]"
             disabled={isLoading}
           />
           <Button type="submit" disabled={isLoading || !url.trim()} className="h-12 rounded-full px-5 has-[>svg]:px-5 bg-[color:var(--lg-field-glass)] text-[color:var(--lg-foreground)] hover:bg-[color:var(--lg-field-glass-active)]">

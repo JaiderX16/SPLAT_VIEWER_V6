@@ -1,5 +1,6 @@
 // `.ts` extension: the node self-check (lod.check.ts) imports this file directly.
 import { decompose, quatMatrix } from './pack.ts';
+import type { SplatArrays } from './spz.ts';
 
 /**
  * Hierarchical LOD: the splats sorted along a Morton curve (near in space, near in order) and grouped into an
@@ -18,6 +19,8 @@ export interface LodTree {
   nodes: number;
   /** Morton position → original splat index. */
   perm: Uint32Array;
+  /** The splats in Morton order. */
+  splats: SplatArrays;
   /** First splat (in Morton order) and number of splats under each node. */
   first: Uint32Array;
   size: Uint32Array;
@@ -56,9 +59,11 @@ export function buildLod(
 ): LodTree {
   // Morton keys, then an LSD radix sort (3 passes of 10 bits) of the splat indices by key.
   let keys = new Uint32Array(count), perm = new Uint32Array(count);
-  const cell = (i: number, a: number) => Math.min(1023, Math.max(0, Math.floor(((positions[i * 3 + a] - origin[a]) / size[a]) * 1024)));
+  const [x0, y0, z0] = origin, [sx, sy, sz] = size;
+  const cell = (v: number) => Math.min(1023, Math.max(0, Math.floor(v * 1024)));
   for (let i = 0; i < count; i++) {
-    keys[i] = (spread(cell(i, 0)) | (spread(cell(i, 1)) << 1) | (spread(cell(i, 2)) << 2)) >>> 0;
+    keys[i] = (spread(cell((positions[i * 3] - x0) / sx)) | (spread(cell((positions[i * 3 + 1] - y0) / sy)) << 1)
+      | (spread(cell((positions[i * 3 + 2] - z0) / sz)) << 2)) >>> 0;
     perm[i] = i;
   }
   let keys2 = new Uint32Array(count), perm2 = new Uint32Array(count);
@@ -77,6 +82,22 @@ export function buildLod(
       perm2[at] = perm[i];
     }
     [keys, keys2, perm, perm2] = [keys2, keys, perm2, perm];
+  }
+
+  // The splats in that order: the merge below and whoever draws them then read them one after another.
+  const splats: SplatArrays = {
+    count, positions: new Float32Array(count * 3), scales: new Float32Array(count * 3), quats: new Uint32Array(count), colors: new Uint32Array(count),
+  };
+  for (let j = 0; j < count; j++) {
+    const i = perm[j];
+    splats.positions[j * 3] = positions[i * 3];
+    splats.positions[j * 3 + 1] = positions[i * 3 + 1];
+    splats.positions[j * 3 + 2] = positions[i * 3 + 2];
+    splats.scales[j * 3] = scales[i * 3];
+    splats.scales[j * 3 + 1] = scales[i * 3 + 1];
+    splats.scales[j * 3 + 2] = scales[i * 3 + 2];
+    splats.quats[j] = quats[i];
+    splats.colors[j] = colors[i];
   }
 
   // Octree, top-down: a node splits by the next 3 key bits; levels where everything shares the digit are skipped.
@@ -107,7 +128,7 @@ export function buildLod(
 
   const nodes = first.length;
   const tree: LodTree = {
-    nodes, perm,
+    nodes, perm, splats,
     first: Uint32Array.from(first), size: Uint32Array.from(sizes), child: Int32Array.from(child), children: Uint8Array.from(children),
     lo: new Float32Array(nodes * 3), hi: new Float32Array(nodes * 3), maxRadius: new Float32Array(nodes),
     mean: new Float32Array(nodes * 3), radius: new Float32Array(nodes),
@@ -116,64 +137,67 @@ export function buildLod(
 
   // Merge bottom-up (children come after their parent): mass = opacity × mean area. The merged splat keeps the
   // mass; its centre, colour and second moment are mass-weighted, taken about a reference point (the first
-  // item) so a tiny spread far from the origin keeps its precision.
+  // item) so a tiny spread far from the origin keeps its precision. All in one loop over local numbers: a call per
+  // splat took a third of the build.
   const mass = new Float64Array(nodes), cov = new Float64Array(nodes * 6), rgb = new Float64Array(nodes * 3);
-  const r = new Float64Array(9), acc = new Float64Array(6), col = new Float64Array(3);
-  let m = 0, ox = 0, oy = 0, oz = 0, refX = 0, refY = 0, refZ = 0;
-  const add = (w: number, x: number, y: number, z: number, c00: number, c01: number, c02: number, c11: number, c12: number, c22: number, cr: number, cg: number, cb: number) => {
-    if (m === 0) [refX, refY, refZ] = [x, y, z];
-    const dx = x - refX, dy = y - refY, dz = z - refZ;
-    m += w;
-    ox += w * dx; oy += w * dy; oz += w * dz;
-    acc[0] += w * (c00 + dx * dx); acc[1] += w * (c01 + dx * dy); acc[2] += w * (c02 + dx * dz);
-    acc[3] += w * (c11 + dy * dy); acc[4] += w * (c12 + dy * dz); acc[5] += w * (c22 + dz * dz);
-    col[0] += w * cr; col[1] += w * cg; col[2] += w * cb;
-  };
+  const r = new Float64Array(9);
   for (let k = nodes - 1; k >= 0; k--) {
-    m = ox = oy = oz = 0;
-    acc.fill(0);
-    col.fill(0);
+    let m = 0, ox = 0, oy = 0, oz = 0, refX = 0, refY = 0, refZ = 0;
+    let a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, red = 0, green = 0, blue = 0;
     let lx = Infinity, ly = Infinity, lz = Infinity, hx = -Infinity, hy = -Infinity, hz = -Infinity, maxR = 0;
-    if (tree.child[k] < 0) {
-      for (let j = tree.first[k]; j < tree.first[k] + tree.size[k]; j++) {
-        const i = perm[j];
-        const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
-        const sx = scales[i * 3] ** 2, sy = scales[i * 3 + 1] ** 2, sz = scales[i * 3 + 2] ** 2;
-        quatMatrix(quats[i], r);
-        const c = colors[i];
-        add(
-          ((c >>> 24) / 255) * Math.PI * Math.sqrt(sx * sy + sx * sz + sy * sz), x, y, z,
-          r[0] * r[0] * sx + r[1] * r[1] * sy + r[2] * r[2] * sz, r[0] * r[3] * sx + r[1] * r[4] * sy + r[2] * r[5] * sz,
-          r[0] * r[6] * sx + r[1] * r[7] * sy + r[2] * r[8] * sz, r[3] * r[3] * sx + r[4] * r[4] * sy + r[5] * r[5] * sz,
-          r[3] * r[6] * sx + r[4] * r[7] * sy + r[5] * r[8] * sz, r[6] * r[6] * sx + r[7] * r[7] * sy + r[8] * r[8] * sz,
-          c & 255, (c >>> 8) & 255, (c >>> 16) & 255,
-        );
-        lx = Math.min(lx, x); ly = Math.min(ly, y); lz = Math.min(lz, z);
-        hx = Math.max(hx, x); hy = Math.max(hy, y); hz = Math.max(hz, z);
-        maxR = Math.max(maxR, radii[i]);
+    const leaf = tree.child[k] < 0;
+    const from = leaf ? tree.first[k] : tree.child[k], to = from + (leaf ? tree.size[k] : tree.children[k]);
+    for (let i = from; i < to; i++) {
+      // A splat of the leaf, or the merged splat of a child: mass, centre, covariance and colour.
+      let w, x, y, z, c00, c01, c02, c11, c12, c22, cr, cg, cb, rad;
+      if (leaf) {
+        x = splats.positions[i * 3]; y = splats.positions[i * 3 + 1]; z = splats.positions[i * 3 + 2];
+        const ax = splats.scales[i * 3], ay = splats.scales[i * 3 + 1], az = splats.scales[i * 3 + 2];
+        const sx = ax * ax, sy = ay * ay, sz = az * az;
+        quatMatrix(splats.quats[i], r);
+        const c = splats.colors[i];
+        w = ((c >>> 24) / 255) * Math.PI * Math.sqrt(sx * sy + sx * sz + sy * sz);
+        c00 = r[0] * r[0] * sx + r[1] * r[1] * sy + r[2] * r[2] * sz; c01 = r[0] * r[3] * sx + r[1] * r[4] * sy + r[2] * r[5] * sz;
+        c02 = r[0] * r[6] * sx + r[1] * r[7] * sy + r[2] * r[8] * sz; c11 = r[3] * r[3] * sx + r[4] * r[4] * sy + r[5] * r[5] * sz;
+        c12 = r[3] * r[6] * sx + r[4] * r[7] * sy + r[5] * r[8] * sz; c22 = r[6] * r[6] * sx + r[7] * r[7] * sy + r[8] * r[8] * sz;
+        cr = c & 255; cg = (c >>> 8) & 255; cb = (c >>> 16) & 255;
+        rad = radii[perm[i]];
+        if (x < lx) lx = x;
+        if (y < ly) ly = y;
+        if (z < lz) lz = z;
+        if (x > hx) hx = x;
+        if (y > hy) hy = y;
+        if (z > hz) hz = z;
+      } else {
+        w = mass[i];
+        x = tree.mean[i * 3]; y = tree.mean[i * 3 + 1]; z = tree.mean[i * 3 + 2];
+        c00 = cov[i * 6]; c01 = cov[i * 6 + 1]; c02 = cov[i * 6 + 2]; c11 = cov[i * 6 + 3]; c12 = cov[i * 6 + 4]; c22 = cov[i * 6 + 5];
+        cr = rgb[i * 3]; cg = rgb[i * 3 + 1]; cb = rgb[i * 3 + 2];
+        rad = tree.maxRadius[i];
+        lx = Math.min(lx, tree.lo[i * 3]); ly = Math.min(ly, tree.lo[i * 3 + 1]); lz = Math.min(lz, tree.lo[i * 3 + 2]);
+        hx = Math.max(hx, tree.hi[i * 3]); hy = Math.max(hy, tree.hi[i * 3 + 1]); hz = Math.max(hz, tree.hi[i * 3 + 2]);
       }
-    } else {
-      for (let c = tree.child[k]; c < tree.child[k] + tree.children[k]; c++) {
-        add(
-          mass[c], tree.mean[c * 3], tree.mean[c * 3 + 1], tree.mean[c * 3 + 2],
-          cov[c * 6], cov[c * 6 + 1], cov[c * 6 + 2], cov[c * 6 + 3], cov[c * 6 + 4], cov[c * 6 + 5],
-          rgb[c * 3], rgb[c * 3 + 1], rgb[c * 3 + 2],
-        );
-        lx = Math.min(lx, tree.lo[c * 3]); ly = Math.min(ly, tree.lo[c * 3 + 1]); lz = Math.min(lz, tree.lo[c * 3 + 2]);
-        hx = Math.max(hx, tree.hi[c * 3]); hy = Math.max(hy, tree.hi[c * 3 + 1]); hz = Math.max(hz, tree.hi[c * 3 + 2]);
-        maxR = Math.max(maxR, tree.maxRadius[c]);
+      if (rad > maxR) maxR = rad;
+      if (m === 0) {
+        refX = x; refY = y; refZ = z;
       }
+      const dx = x - refX, dy = y - refY, dz = z - refZ;
+      m += w;
+      ox += w * dx; oy += w * dy; oz += w * dz;
+      a0 += w * (c00 + dx * dx); a1 += w * (c01 + dx * dy); a2 += w * (c02 + dx * dz);
+      a3 += w * (c11 + dy * dy); a4 += w * (c12 + dy * dz); a5 += w * (c22 + dz * dz);
+      red += w * cr; green += w * cg; blue += w * cb;
     }
     m = Math.max(m, 1e-30);
     const mx = ox / m, my = oy / m, mz = oz / m;
-    const s0 = acc[0] / m - mx * mx, s1 = acc[1] / m - mx * my, s2 = acc[2] / m - mx * mz;
-    const s3 = acc[3] / m - my * my, s4 = acc[4] / m - my * mz, s5 = acc[5] / m - mz * mz;
+    const s0 = a0 / m - mx * mx, s1 = a1 / m - mx * my, s2 = a2 / m - mx * mz;
+    const s3 = a3 / m - my * my, s4 = a4 / m - my * mz, s5 = a5 / m - mz * mz;
     cov[k * 6] = s0; cov[k * 6 + 1] = s1; cov[k * 6 + 2] = s2; cov[k * 6 + 3] = s3; cov[k * 6 + 4] = s4; cov[k * 6 + 5] = s5;
     // Mean area of the merged Gaussian: π √(sum of Σ's principal 2×2 minors), as for one splat.
     const area = Math.PI * Math.sqrt(Math.max(s0 * s3 - s1 * s1 + s0 * s5 - s2 * s2 + s3 * s5 - s4 * s4, 1e-60));
     const alpha = Math.min(MAX_ALPHA, m / area);
     mass[k] = alpha * area; // what overlap already lost stays lost
-    rgb[k * 3] = col[0] / m; rgb[k * 3 + 1] = col[1] / m; rgb[k * 3 + 2] = col[2] / m;
+    rgb[k * 3] = red / m; rgb[k * 3 + 1] = green / m; rgb[k * 3 + 2] = blue / m;
     tree.mean[k * 3] = refX + mx; tree.mean[k * 3 + 1] = refY + my; tree.mean[k * 3 + 2] = refZ + mz;
     tree.radius[k] = Math.sqrt(Math.max(s0, s3, s5));
     tree.quats[k] = decompose(s0, s1, s2, s3, s4, s5, tree.scales, k * 3);

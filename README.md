@@ -1,6 +1,6 @@
 # MemorIA Splat Viewer
 
-A React + TypeScript viewer for 3D Gaussian Splatting scenes. `.splat` files render through a custom **WebGPU** renderer built on [vgpu](https://github.com/vercel-labs/vgpu); other formats, and browsers without WebGPU, fall back to [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D) (WebGL), loaded on demand.
+A React + TypeScript viewer for 3D Gaussian Splatting scenes. `.splat`, `.spz` and `.lods` files render through a custom **WebGPU** renderer built on [vgpu](https://github.com/vercel-labs/vgpu); other formats, and browsers without WebGPU, fall back to [GaussianSplats3D](https://github.com/mkkellogg/GaussianSplats3D) (WebGL), loaded on demand.
 
 ## Install
 
@@ -8,7 +8,7 @@ A React + TypeScript viewer for 3D Gaussian Splatting scenes. `.splat` files ren
 npm i @memoria-labs/splat-viewer
 ```
 
-Requires React 18+ and a browser with WebGPU for `.splat` files.
+Requires React 18+ and a browser with WebGPU for `.splat`, `.spz` and `.lods` files.
 
 ```jsx
 import { SplatViewer } from '@memoria-labs/splat-viewer';
@@ -45,11 +45,14 @@ optimizeDeps: {
 
 ## Features
 
-- **WebGPU renderer** — one instanced draw per frame, 20-byte packed splats (positions quantized per 256-splat block, half-float scales), on-demand rendering (an idle scene costs ~0 GPU).
+- **WebGPU renderer** — indexed quads (4 vertices per splat, batched 128 per instance), 20-byte packed splats (positions quantized per 256-splat block, half-float scales), on-demand rendering (an idle scene costs ~0 GPU).
 - **Progressive loading in a Web Worker** — the `.splat` file is streamed, parsed, and packed off the main thread; the first splats render while the rest downloads.
-- **Worker depth sort** — 16-bit counting sort; the order buffer ping-pongs between threads, so steady-state sorting allocates nothing.
-- **Hierarchical LOD** — an octree over the scene merges far splats smaller than 1–2 px into one splat that keeps their mass, center, color, and shape (presets: Alta / Media / Rápida, plus an optional splat budget per view).
+- **Scenes in parts (`.lods`)** — a blurry version of the whole scene shows first, then the detail of what the camera sees comes with HTTP range requests; see [Lighter scenes](#lighter-scenes). The GPU room of replaced parts is used again, and past a limit (lower on phones) parts out of view go back to their light version.
+- **Culling and depth sort on the GPU** — the worker only walks the LOD tree and lists groups of splats; compute shaders drop each splat the camera doesn't see and radix-sort the rest for the current view, so the order never lags behind the camera.
+- **Hierarchical LOD** — an octree over the scene merges far splats smaller than 1–2 px into one splat that keeps their mass, center, color, and shape (presets: Alta / Media / Rápida, plus an optional splat budget per view). The walk stops at nodes that are drawn whole, and keeps its merge size while the camera moves.
 - **Hide what the camera can't see** — splats off screen or behind walls (a voxel occlusion grid) are skipped, per splat and per LOD node; scan noise (giant and needle splats) and what lies under the floor are hidden too (on by default, switchable).
+- **Front to back, in layers** — each splat is projected once per frame in compute; then they are drawn nearest first, and pixels that are already opaque are closed with the depth test, so what lies behind is not painted. The barely visible edge of each splat (under 2/255) is left out, and GPUs with `shader-f16` carry less data to each pixel.
+- **Adaptive quality** — while the camera moves, a GPU that can't keep up draws at a lower resolution (enlarged with a sharp Catmull-Rom filter), then with fewer splats; full quality returns as soon as it rests (on by default, switchable). The panels also drop their background blur while the view moves.
 - **Fluid camera** — damped orbit, pan, dolly, and pinch; cinematic intro with auto-orbit that stops on interaction.
 - **Interior navigation** — walk through the place at eye height, over furniture and never through walls; WASD, touch gestures, tap-to-go and gyroscope look (key `V` switches between orbit and interior).
 - **Cinematic reveal** — splats stream in as points and a wave grows them into the full scene, outward from the origin.
@@ -75,8 +78,16 @@ src/
     ├── editorOverlay.ts           Editor view for the WebGL backend
     └── webgpu-splat/
         ├── SplatRenderer.ts       vgpu device, buffers, frame loop, click navigation
-        ├── splat.worker.ts        Streaming parser, packer, sorter, ray picking
+        ├── splat.worker.ts        Streaming parser, packer, LOD walk, part downloads, ray picking
+        ├── GpuSort.ts             GPU culling and sort (cull.wgsl, radix.wgsl)
+        ├── LayeredPass.ts         Front-to-back drawing in layers (layers.wgsl)
+        ├── records.ts, spz.ts     `.splat` and SPZ files
+        ├── parts.ts               Scenes in parts (`.lods`): reading and writing
+        ├── ranges.ts              Reuse of the GPU room of replaced parts
+        ├── quads.ts              Indexed quad batches
+        ├── adaptive.ts           Quality while the camera moves
         ├── splat.wgsl             EWA splat rasterizer
+        ├── upscale.wgsl           Enlarges frames drawn at a lower resolution
         ├── pack.ts                20-byte GPU splat format
         ├── lod.ts                 LOD octree and merged splats
         ├── frustum.ts, occlusion.ts  What the camera can't see
@@ -94,6 +105,14 @@ Both renderers implement `SplatViewerHandle` (`src/lib/viewerHandle.ts`), so the
 
 ## Getting started
 
+The interface uses [Glisse](https://github.com/JaiderX16/Liquid) from a folder next to this one (`../Liquid`). Build it
+first, and again whenever it changes:
+
+```bash
+git clone https://github.com/JaiderX16/Liquid.git ../Liquid
+npm --prefix ../Liquid install && npm --prefix ../Liquid run build
+```
+
 ```bash
 npm install
 npm run dev      # http://localhost:5182
@@ -109,6 +128,24 @@ Shaders are prepared at build time by the `@vgpu/wgsl` Vite plugin. Validate the
 ```bash
 npx vgpu check src/lib/webgpu-splat/splat.wgsl --require-validation
 ```
+
+## Lighter scenes
+
+In the viewer, the tools bar has **Convertir a .lods**: drop a `.splat` or `.spz`, then download the result or open it. It runs in the browser; the file is not uploaded.
+
+`npm run convert` (Node 23.6+) does the same from a terminal: it turns a `.splat` or `.spz` into a lighter file; the original training output is not needed:
+
+```bash
+npm run convert -- scene.splat scene.lods   # in parts: for the web
+npm run convert -- scene.splat scene.spz    # one compressed file, readable by other viewers
+```
+
+| Scene | `.splat` | `.spz` | `.lods` | Needed for the first full view |
+|---|---|---|---|---|
+| Oficina (3.4 M splats) | 150 MB | 51 MB | 66 MB | 3.8 MB |
+| Lago Azul (1.6 M splats) | 50 MB | 26 MB | 31 MB | 2 MB |
+
+Splats fainter than alpha 8 (the viewer's own threshold) are left out; pass another minimum as a third argument. Upload the `.lods` anywhere that supports range requests (HuggingFace does); on a server without them it still works, but downloads whole. `.lods` needs WebGPU: the WebGL fallback can't read it. SPZ versions 2 and 3 are read, without spherical harmonics. SPZ rounds splat sizes to steps of 6 %, so a few splats can fall on the other side of the noise filter.
 
 ## Controls
 

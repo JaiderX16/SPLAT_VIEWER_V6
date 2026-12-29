@@ -8,62 +8,84 @@
  *      and transfers each packed chunk to the main thread (zero-copy).
  *   3. Once the whole scene is in, builds the LOD tree (lod.ts) and uploads its
  *      merged splats after the originals.
+ *      `.spz` files go through the same steps once downloaded; `.lods` ones (parts.ts)
+ *      show a coarse version first, then the detail of the parts the camera sees.
  *   4. Answers `sort` requests: walks the tree (skipping nodes off the screen or
- *      hidden, drawing small far nodes as their merged splat), then sorts what
- *      is left back to front with a 16-bit counting sort. The order array
- *      ping-pongs between threads, so steady-state sorting allocates nothing.
+ *      hidden, drawing small far nodes as their merged splat) and lists what is
+ *      left. The GPU culls and sorts the listed splats (GpuSort.ts); before the
+ *      tree is in, it takes them all.
  */
 import {
-  REVEAL_QUANTILE_STEPS,
   type LodParams,
-  SPLAT_FILE_RECORD_BYTES,
   type MainToWorker,
   type SceneTransform,
   type WorkerToMain,
 } from './protocol';
 import { BLOCK_FLOATS, BLOCK_SPLATS, decompose, packBlock, quatMatrix, SPLAT_WORDS } from './pack';
 import { buildLod, type LodTree } from './lod';
+import { distanceQuantiles, readRecords, RECORD_BYTES, splatRadius } from './records';
+import { decodeSpz, type SplatArrays } from './spz';
+import { PartsFile, wantedLevel, type PartsHeader } from './parts';
+import { Ranges } from './ranges';
 import { buildVoxelGrid, floorCutHeight, SURFACE_ALPHA } from './collision';
-import { alphaExtent, FOOTPRINT, footprintReaches, frustumTest, LOOSE_MARGIN, nodeReachesScreen, type FrustumParams } from './frustum';
-import { buildOcclusionGrid, isOccluded, nodeOccluded, occlusionMap, type OcclusionGrid } from './occlusion';
-import { GIANT, giantSize, isNeedle, NEEDLE } from './noise';
+import { FOOTPRINT, frustumTest, LOOSE_MARGIN, nodeInsideScreen, nodeReachesScreen, type FrustumParams } from './frustum';
+import { buildOcclusionGrid, nodeOccluded, occlusionMap, packOcclusion, type OcclusionGrid } from './occlusion';
+import { giantSize } from './noise';
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
 /** Parse/flush granularity: ~32k splats per GPU upload. */
-const FLUSH_BYTES = SPLAT_FILE_RECORD_BYTES * 32768;
+const FLUSH_BYTES = RECORD_BYTES * 32768;
 /** Loose clip-space margin (hide-unseen off): keeps large splats centred just off-screen. */
 const CULL_MARGIN = 1 + LOOSE_MARGIN;
-const SORT_BUCKETS = 65536;
 /** Must match the vertex shader's near cull. */
 const NEAR_CULL = 0.05;
 /** Splats fainter than this are transparent to picking rays (the collision grid shares the threshold). */
 const PICK_MIN_ALPHA = SURFACE_ALPHA;
-/** Share of a splat's full footprint that its opacity (0–255) lets show (splat.wgsl shrinks faint quads alike). */
-const ALPHA_REACH = Float32Array.from({ length: 256 }, (_, a) => alphaExtent(a) / 2);
+/** Most splats per run of the list (cull.wgsl). */
+const RUN = 16;
+/** Marks a listed node drawn as its merged splat. */
+const MERGED = 0x80000000;
 /**
- * Splat budget: the pass over the tree also counts what each larger merge size would draw, in bins of
- * 1/HIST_STEPS octave from HIST_MIN px (bin b: HIST_MIN · 2^(b / HIST_STEPS) px, 1/8 px to 512 px); the
- * smallest size that fits is then applied to that pass's list, with no second pass.
+ * Splat budget: the pass over the tree also counts what each larger merge size would list, in bins of
+ * 1/HIST_STEPS of an octave from HIST_MIN px (1/8 px to 512 px); the smallest size that fits is then applied to
+ * that pass's list, with no second pass. A bin is the exponent and top mantissa bits of the size as a float
+ * (evenly spaced inside each octave): a logarithm per node took a good part of the walk.
  */
 const HIST_MIN = 0.125;
 const HIST_STEPS = 16;
 const HIST_BINS = 12 * HIST_STEPS;
+const HIST_SHIFT = 23 - Math.log2(HIST_STEPS);
+const floatBits = new Float32Array(1);
+const intBits = new Int32Array(floatBits.buffer);
+floatBits[0] = HIST_MIN;
+const HIST_BASE = intBits[0] >> HIST_SHIFT;
 /** First bin whose merge size is above `px`. */
-const binAbove = (px: number) => (px < HIST_MIN ? 0 : px >= Infinity ? HIST_BINS : Math.min(HIST_BINS, Math.floor(Math.log2(px / HIST_MIN) * HIST_STEPS) + 1));
+const binAbove = (px: number) => {
+  if (px < HIST_MIN) return 0;
+  floatBits[0] = px; // Infinity ends in the last bin too
+  return Math.min(HIST_BINS, (intBits[0] >> HIST_SHIFT) - HIST_BASE + 1);
+};
+/** Merge size of a bin. */
+const binSize = (b: number) => {
+  intBits[0] = (HIST_BASE + b) << HIST_SHIFT;
+  return floatBits[0];
+};
+/** Smaller tree nodes are not tested for occlusion as a whole: it costs more than the GPU testing their splats. */
+const OCCLUSION_NODE = 128;
 
 // ─── State ──────────────────────────────────────────────────────────────────
 let loadToken = 0;
 let abortController: AbortController | null = null;
 
-/** Per splat, in Morton order once the tree is built (`gpuIndex` maps back to the GPU index). */
-let positions = new Float32Array(0);
+/** Per splat, in the GPU's order: the file's, then Morton order once the tree is built. */
+let positions: Float32Array = new Float32Array(0);
 /** Per-splat opacity (0–255), used to ignore faint floaters when picking. */
 let alphas = new Uint8Array(0);
 /** Per-splat world radius (√ largest diagonal of Σ), for culling and screen size. */
 let radii = new Float32Array(0);
-/** Per-splat noise flags (noise.ts): NEEDLE set while parsing, GIANT once the whole scene is in. */
-let noise = new Uint8Array(0);
+/** Size above which a splat is a giant (noise.ts). */
+let giant = Infinity;
 /** While loading only: per-splat axis scales (3 each), quaternion bytes and rgba, for packing and the tree. */
 let scales = new Float32Array(0);
 let quats = new Uint32Array(0);
@@ -74,49 +96,88 @@ let packedCount = 0;
 /** Scene opacity per voxel for occlusion culling (hide-unseen); null until the whole scene is in. */
 let occluders: OcclusionGrid | null = null;
 /** Floor cut height for the loaded scene, worked out once (collision.ts floorCutHeight). */
-let floorCut: { key: string; height: number } | null = null;
-/** The LOD tree (null while streaming), the GPU index of node 0's merged splat, and Morton → GPU index. */
-let tree: LodTree | null = null;
-let mergedBase = 0;
-let gpuIndex: Uint32Array | null = null;
-/** Per tree node: centre of the box of its splats' centres and half its diagonal (4 each). */
-let nodeSphere = new Float32Array(0);
-/** In-view splats the last streaming sort found (its budget thinning keeps a share of them). */
-let lastCandidates = 0;
+let floorCut: { key: string; axis: number; sign: number; height: number } | null = null;
+/** Roots of the LOD trees to draw: one for a whole scene, one per part of a `.lods`; empty while streaming. */
+let roots: number[] = [];
+let nodeCount = 0;
+/** Box of the centres of the splats under each node (min, max), for the floor cut. */
+let nodeBox = new Float32Array(0);
+/** End of the GPU splats sent (a whole block). */
+let gpuEnd = 0;
+/** A `.lods` scene: its parts as they are now. Null for whole files. */
+let streamed: { file: PartsFile; parts: Part[]; wanted: number[]; loading: number; loadedBytes: number; alphaThreshold: number; token: number;
+  /** The coarsest level of every part, to go back to; part `i` is its splats `starts[i]`…`starts[i + 1]`. */
+  overview: SplatArrays; starts: number[];
+  /** GPU splats its parts may take before those out of view go back to their coarsest level. */
+  room: number;
+} | null = null;
+/** Where the parts are in the GPU's splats and in the walk's nodes. */
+let gpuRanges = new Ranges();
+let nodeRanges = new Ranges();
+/** GPU room of replaced parts: the list on screen may still draw them until the next one is sent. */
+let retired: [start: number, length: number][] = [];
+/** With this share of the room taken, only what is in view gets more detail. */
+const ROOM_AHEAD = 0.7;
+interface Part {
+  level: number;
+  /** The level it should be at for the camera (a download is under way when `busy`). */
+  target: number;
+  busy: boolean;
+  seen: boolean;
+  gpu: [start: number, length: number][];
+  nodes: [start: number, length: number];
+  /** Its splats at the current level, for picking. */
+  picks: PickSplats;
+}
+interface PickSplats { positions: Float32Array<ArrayBufferLike>; alphas: Uint8Array; count: number }
+/** Part downloads at a time. */
+const PART_DOWNLOADS = 4;
+/** A part whose download fails is tried again this many times. */
+const PART_RETRIES = 2;
+/**
+ * What the walk reads of each tree node, together (it visits hundreds of thousands, and a cache miss per field
+ * made it twice as slow): centre of the box of its splats' centres, half its diagonal, largest radius; lowest and
+ * highest centre along the floor cut's up; mean and radius of its merged splat; then, as integers (`nodeInts`,
+ * the same memory), its splat count, first child (−1: leaf), number of children (+ COARSE), first splat and the
+ * GPU index of its merged splat.
+ */
+let nodeData = new Float32Array(0);
+let nodeInts = new Int32Array(0);
+const NODE = 16;
+const LOW = 5, HIGH = 6, MEAN = 7, RADIUS = 10, SIZE = 11, CHILD = 12, CHILDREN = 13, FIRST = 14, STAND_IN = 15;
+/** Its splats are merged ones themselves (a part's coarse levels): never noise. */
+const COARSE = 256;
+/** Smallest merged-splat radius in the tree under each node (itself included): how far down merging could reach. */
+let nodeMinRadius = new Float32Array(0);
 /** Merge size (px) the splat budget settled on last sort: the next one starts its walk just below it. */
 let budgetPx = 0;
+/** Whether last sort came near its budget: the next walk then counts what larger merge sizes would list. */
+let nearBudget = false;
+/** Shares of the budget a merge size kept while moving may list: a second walk costs more than what this is off. */
+const HOLD_LEAST = 0.85;
+const HOLD_MOST = 1.05;
 
-let order: Uint32Array | null = new Uint32Array(0);
 let pendingSort: { viewProj: Float32Array; view: Float32Array; lod: LodParams; frustum: FrustumParams | null } | null = null;
-let depthScratch = new Float32Array(0);
-let indexScratch = new Uint32Array(0);
-let keyScratch = new Uint16Array(0);
-/** Per listed item: the first budget bin from which a larger merge size no longer draws it (an ancestor stands in). */
-let untilScratch = new Uint8Array(0);
-/** Tree nodes a larger merge size would draw merged: node, depth of its merged splat, its first bin and the first past it. */
+/** Nodes to draw: leaves, whose splats are drawn one by one, and MERGED ones. */
+let listNode = new Uint32Array(0);
+/** Per listed node: the first budget bin from which a larger merge size no longer draws it (an ancestor stands in). */
+let listUntil = new Uint8Array(0);
+let runScratch = new Uint32Array(0);
+let singleScratch = new Uint32Array(0);
+/** Tree nodes a larger merge size would draw merged: node, its first bin and the first past it. */
 let openNode = new Uint32Array(0);
-let openDepth = new Float32Array(0);
 let openFrom = new Uint8Array(0);
 let openTo = new Uint8Array(0);
-const bucketCounts = new Uint32Array(SORT_BUCKETS);
 const nodeStack = new Int32Array(4096);
 /** Per stacked node: the first budget bin at which its parent would be drawn merged instead. */
 const parentBin = new Int32Array(4096);
+/** Per stacked node: 1 when everything under its parent is ahead of the eye and on screen, so neither is tested again. */
+const parentInside = new Uint8Array(4096);
 /** Budget count per merge size, as differences between bins (see HIST_STEPS). */
 const histogram = new Int32Array(HIST_BINS + 1);
-const REVEAL_SAMPLES = 4096;
 
 function post(msg: WorkerToMain, transfer: Transferable[] = []) {
   ctx.postMessage(msg, transfer);
-}
-
-/** Stable per-splat random number in [0, 1) (murmur3 finalizer): which splats a streaming budget keeps. */
-function hash01(i: number) {
-  let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b);
-  h ^= h >>> 13;
-  h = Math.imul(h, 0xc2b2ae35);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4294967296;
 }
 
 // ─── Scene transform (3×3 linear part + translation) ─────────────────────────
@@ -155,66 +216,36 @@ function ensureCapacity(splats: number) {
   positions = grow(positions, 3, (n) => new Float32Array(n));
   alphas = grow(alphas, 1, (n) => new Uint8Array(n));
   radii = grow(radii, 1, (n) => new Float32Array(n));
-  noise = grow(noise, 1, (n) => new Uint8Array(n));
   scales = grow(scales, 3, (n) => new Float32Array(n));
   quats = grow(quats, 1, (n) => new Uint32Array(n));
   colors = grow(colors, 1, (n) => new Uint32Array(n));
 }
 
-/** Parses whole records in `bytes` into the per-splat arrays (opacity under `alphaThreshold` is dropped). */
-function parseRecords(bytes: Uint8Array, alphaThreshold: number, affine: Affine | null) {
-  const records = Math.floor(bytes.byteLength / SPLAT_FILE_RECORD_BYTES);
-  const f32 = new Float32Array(bytes.buffer, bytes.byteOffset, records * 8);
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  ensureCapacity(splatCount + records);
-  const r = new Float64Array(9);
-  const c = new Float64Array(6);
-  for (let rec = 0; rec < records; rec++) {
-    const at = rec * SPLAT_FILE_RECORD_BYTES;
-    const alpha = bytes[at + 27];
-    if (alpha < alphaThreshold) continue;
-    const i = splatCount++;
-    let x = f32[rec * 8], y = f32[rec * 8 + 1], z = f32[rec * 8 + 2];
-    const sx = Math.abs(f32[rec * 8 + 3]), sy = Math.abs(f32[rec * 8 + 4]), sz = Math.abs(f32[rec * 8 + 5]);
-    // Quaternion stored as (w, x, y, z) bytes mapped from [-1, 1]: kept as the file has it.
-    let quat = view.getUint32(at + 28, true);
-    // Σ = R S² Rᵀ, for the radius (and the scene transform).
-    quatMatrix(quat, r);
-    const xx = sx * sx, yy = sy * sy, zz = sz * sz;
-    c[0] = r[0] * r[0] * xx + r[1] * r[1] * yy + r[2] * r[2] * zz;
-    c[1] = r[0] * r[3] * xx + r[1] * r[4] * yy + r[2] * r[5] * zz;
-    c[2] = r[0] * r[6] * xx + r[1] * r[7] * yy + r[2] * r[8] * zz;
-    c[3] = r[3] * r[3] * xx + r[4] * r[4] * yy + r[5] * r[5] * zz;
-    c[4] = r[3] * r[6] * xx + r[4] * r[7] * yy + r[5] * r[8] * zz;
-    c[5] = r[6] * r[6] * xx + r[7] * r[7] * yy + r[8] * r[8] * zz;
-    scales[i * 3] = sx; scales[i * 3 + 1] = sy; scales[i * 3 + 2] = sz;
-    if (affine) {
-      const a = affine.m;
-      [x, y, z] = [
-        a[0] * x + a[1] * y + a[2] * z + affine.t[0],
-        a[3] * x + a[4] * y + a[5] * z + affine.t[1],
-        a[6] * x + a[7] * y + a[8] * z + affine.t[2],
-      ];
-      // Σ' = A Σ Aᵀ, back to scales + rotation (any transform, also a non-uniform scale).
-      const s = [c[0], c[1], c[2], c[1], c[3], c[4], c[2], c[4], c[5]];
-      const as = new Float64Array(9);
-      for (let p = 0; p < 3; p++) {
-        for (let q = 0; q < 3; q++) as[p * 3 + q] = a[p * 3] * s[q] + a[p * 3 + 1] * s[3 + q] + a[p * 3 + 2] * s[6 + q];
-      }
-      const out = (p: number, q: number) => as[p * 3] * a[q * 3] + as[p * 3 + 1] * a[q * 3 + 1] + as[p * 3 + 2] * a[q * 3 + 2];
-      c[0] = out(0, 0); c[1] = out(0, 1); c[2] = out(0, 2); c[3] = out(1, 1); c[4] = out(1, 2); c[5] = out(2, 2);
-      quat = decompose(c[0], c[1], c[2], c[3], c[4], c[5], scales, i * 3);
-    }
-    quats[i] = quat;
-    colors[i] = view.getUint32(at + 24, true);
-    alphas[i] = alpha;
-    radii[i] = Math.sqrt(Math.max(c[0], c[3], c[5]));
-    // shortcut: judged on the file's own scales; a non-uniform scene transform could make or unmake needles.
-    noise[i] = isNeedle(sx, sy, sz) ? NEEDLE : 0;
-    positions[i * 3] = x;
-    positions[i * 3 + 1] = y;
-    positions[i * 3 + 2] = z;
+/** Adds splats to the per-splat arrays, through the scene transform. */
+function addSplats(from: SplatArrays, affine: Affine | null) {
+  ensureCapacity(splatCount + from.count);
+  positions.set(from.positions.subarray(0, from.count * 3), splatCount * 3);
+  scales.set(from.scales.subarray(0, from.count * 3), splatCount * 3);
+  quats.set(from.quats.subarray(0, from.count), splatCount);
+  colors.set(from.colors.subarray(0, from.count), splatCount);
+  if (affine) for (let i = splatCount; i < splatCount + from.count; i++) transformSplat(i, affine);
+  for (let i = splatCount; i < splatCount + from.count; i++) {
+    alphas[i] = colors[i] >>> 24;
+    radii[i] = splatRadius({ scales, quats }, i);
   }
+  splatCount += from.count;
+}
+
+function transformSplat(i: number, { m: a, t }: Affine) {
+  const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+  for (let p = 0; p < 3; p++) positions[i * 3 + p] = a[p * 3] * x + a[p * 3 + 1] * y + a[p * 3 + 2] * z + t[p];
+  // Σ' = (A R S)(A R S)ᵀ, back to scales + rotation (any transform, also a non-uniform scale).
+  const r = quatMatrix(quats[i], new Float64Array(9)), as = new Float64Array(9);
+  for (let p = 0; p < 3; p++) {
+    for (let q = 0; q < 3; q++) as[p * 3 + q] = (a[p * 3] * r[q] + a[p * 3 + 1] * r[3 + q] + a[p * 3 + 2] * r[6 + q]) * scales[i * 3 + q];
+  }
+  const c = (p: number, q: number) => as[p * 3] * as[q * 3] + as[p * 3 + 1] * as[q * 3 + 1] + as[p * 3 + 2] * as[q * 3 + 2];
+  quats[i] = decompose(c(0, 0), c(0, 1), c(0, 2), c(1, 1), c(1, 2), c(2, 2), scales, i * 3);
 }
 
 /**
@@ -231,7 +262,8 @@ function sendSplats(first: number, from: number, to: number, pos: Float32Array, 
     const src = from + b * BLOCK_SPLATS;
     packBlock(pos, sc, qs, cs, src, Math.min(BLOCK_SPLATS, to - src), data, b * BLOCK_SPLATS * SPLAT_WORDS, boxes, b * BLOCK_FLOATS);
   }
-  post({ type: 'chunk', first, count, data, boxes, revealQuantiles: reveal ? revealQuantiles() : undefined }, [data.buffer, boxes.buffer]);
+  gpuEnd = Math.max(gpuEnd, first + blocks * BLOCK_SPLATS);
+  post({ type: 'chunk', first, count, data, boxes, revealQuantiles: reveal ? distanceQuantiles(positions, splatCount) : undefined }, [data.buffer, boxes.buffer]);
 }
 
 /** Sends the whole blocks parsed so far (or everything, at the end). */
@@ -241,65 +273,83 @@ function sendParsed(final: boolean) {
   packedCount = Math.max(packedCount, to);
 }
 
-/** Sampled distance-from-origin quantiles (see protocol.ts). */
-function revealQuantiles() {
-  const stride = Math.max(1, Math.floor(splatCount / REVEAL_SAMPLES));
-  const dist = new Float32Array(Math.ceil(splatCount / stride));
-  for (let i = 0, k = 0; i < splatCount; i += stride, k++) {
-    dist[k] = Math.hypot(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]);
-  }
-  dist.sort();
-  const out = new Float32Array(REVEAL_QUANTILE_STEPS + 1);
-  for (let i = 0; i <= REVEAL_QUANTILE_STEPS; i++) {
-    out[i] = dist[Math.round((i / REVEAL_QUANTILE_STEPS) * (dist.length - 1))];
-  }
-  return out;
-}
-
 function reset() {
   positions = new Float32Array(0);
   alphas = new Uint8Array(0);
   radii = new Float32Array(0);
-  noise = new Uint8Array(0);
+  giant = Infinity;
   scales = new Float32Array(0);
   quats = new Uint32Array(0);
   colors = new Uint32Array(0);
   splatCount = packedCount = 0;
   occluders = null;
   floorCut = null;
-  tree = null;
-  gpuIndex = null;
-  nodeSphere = new Float32Array(0);
-  lastCandidates = budgetPx = 0;
+  roots = [];
+  nodeCount = gpuEnd = 0;
+  nodeBox = new Float32Array(0);
+  streamed = null;
+  gpuRanges = new Ranges();
+  nodeRanges = new Ranges();
+  retired = [];
+  nodeData = new Float32Array(0);
+  nodeInts = new Int32Array(0);
+  nodeMinRadius = new Float32Array(0);
+  budgetPx = 0;
+  nearBudget = false;
+  listNode = new Uint32Array(0);
+  listUntil = new Uint8Array(0);
+  runScratch = new Uint32Array(0);
+  singleScratch = new Uint32Array(0);
   openNode = new Uint32Array(0);
-  openDepth = new Float32Array(0);
   openFrom = new Uint8Array(0);
   openTo = new Uint8Array(0);
 }
 
-async function load(url: string, alphaThreshold: number, transform: SceneTransform | undefined, token: number) {
+async function load({ url, format, alphaThreshold, transform, room }: Extract<MainToWorker, { type: 'load' }>, token: number) {
   abortController?.abort();
   abortController = new AbortController();
   reset();
   const affine = buildAffine(transform);
 
+  if (format === 'lods') {
+    if (affine) throw new Error('Las escenas por partes (.lods) no admiten posición, rotación ni escala');
+    await loadParts(url, alphaThreshold, room, token, abortController.signal);
+    return;
+  }
+
   const response = await fetch(url, { signal: abortController.signal });
   if (!response.ok) throw new Error(`HTTP ${response.status} al descargar la escena`);
   const totalBytes = Number(response.headers.get('content-length')) || 0;
-  const capacity = Math.floor(totalBytes / SPLAT_FILE_RECORD_BYTES);
+  // An SPZ says how many splats it has once it is all here.
+  const capacity = format === 'spz' ? 0 : Math.floor(totalBytes / RECORD_BYTES);
   ensureCapacity(Math.max(capacity, 1));
   post({ type: 'begin', capacity });
 
   const flush = (bytes: Uint8Array) => {
-    parseRecords(bytes, alphaThreshold, affine);
+    addSplats(readRecords(bytes, alphaThreshold), affine);
     sendParsed(false);
   };
 
   const reader = response.body?.getReader();
-  if (!reader) {
+  if (format === 'spz') {
+    const parts: Uint8Array[] = [];
+    let loadedBytes = 0;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (token !== loadToken) return void reader.cancel().catch(() => {});
+      if (done) break;
+      parts.push(value);
+      loadedBytes += value.byteLength;
+      post({ type: 'progress', loadedBytes, totalBytes });
+    }
+    const scene = await decodeSpz(new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer()));
+    if (token !== loadToken) return;
+    post({ type: 'begin', capacity: scene.count });
+    addSplats(dropFaint(scene, alphaThreshold), affine);
+  } else if (!reader) {
     const all = new Uint8Array(await response.arrayBuffer());
     if (token !== loadToken) return;
-    flush(all.subarray(0, all.byteLength - (all.byteLength % SPLAT_FILE_RECORD_BYTES)));
+    flush(all.subarray(0, all.byteLength - (all.byteLength % RECORD_BYTES)));
   } else {
     // Accumulate network chunks into a reusable staging buffer and parse in
     // FLUSH_BYTES blocks; partial records carry over to the next block.
@@ -324,7 +374,7 @@ async function load(url: string, alphaThreshold: number, transform: SceneTransfo
         post({ type: 'progress', loadedBytes, totalBytes });
       }
       if (used >= FLUSH_BYTES || (done && used > 0)) {
-        const whole = used - (used % SPLAT_FILE_RECORD_BYTES);
+        const whole = used - (used % RECORD_BYTES);
         if (whole > 0) {
           flush(staging.subarray(0, whole));
           staging.copyWithin(0, whole, used);
@@ -336,11 +386,10 @@ async function load(url: string, alphaThreshold: number, transform: SceneTransfo
   }
 
   if (token !== loadToken) return;
-  if (splatCount === 0) throw new Error('El archivo no contiene splats válidos (.splat)');
+  if (splatCount === 0) throw new Error('El archivo no contiene splats válidos');
   sendParsed(true);
   // Giants are relative to this scene's own sizes, known only now.
-  const giant = giantSize(radii, splatCount);
-  for (let i = 0; i < splatCount; i++) if (radii[i] > giant) noise[i] |= GIANT;
+  giant = giantSize(radii, splatCount);
   // Before 'done': the main thread only accepts a grid while its load is still pending.
   const grid = buildVoxelGrid(positions, alphas, splatCount);
   occluders = grid && buildOcclusionGrid(grid, positions, alphas, scales, splatCount);
@@ -350,39 +399,260 @@ async function load(url: string, alphaThreshold: number, transform: SceneTransfo
   const [origin, size] = grid
     ? [grid.origin, grid.dims.map((d) => d * grid.voxel)]
     : sceneBox(positions, splatCount);
-  tree = buildLod(positions, scales, quats, colors, radii, splatCount, origin, size);
-  mergedBase = Math.ceil(splatCount / BLOCK_SPLATS) * BLOCK_SPLATS;
+  const tree = buildLod(positions, scales, quats, colors, radii, splatCount, origin, size);
+  const mergedBase = Math.ceil(splatCount / BLOCK_SPLATS) * BLOCK_SPLATS;
   sendSplats(mergedBase, 0, tree.nodes, tree.mean, tree.scales, tree.quats, tree.colors, false);
-  // The tree walks its splats in Morton order: put the per-splat arrays in that order too.
-  const perm = tree.perm;
-  const reorder = <T extends Float32Array | Uint8Array>(old: T, per: number, make: (n: number) => T) => {
-    const next = make(splatCount * per);
-    for (let j = 0; j < splatCount; j++) for (let a = 0; a < per; a++) next[j * per + a] = old[perm[j] * per + a];
-    return next;
-  };
-  positions = reorder(positions, 3, (n) => new Float32Array(n));
-  radii = reorder(radii, 1, (n) => new Float32Array(n));
-  alphas = reorder(alphas, 1, (n) => new Uint8Array(n));
-  noise = reorder(noise, 1, (n) => new Uint8Array(n));
-  gpuIndex = perm;
-  nodeSphere = new Float32Array(tree.nodes * 4);
-  for (let k = 0; k < tree.nodes; k++) {
-    const lo = tree.lo, hi = tree.hi;
-    const hx = (hi[k * 3] - lo[k * 3]) * 0.5, hy = (hi[k * 3 + 1] - lo[k * 3 + 1]) * 0.5, hz = (hi[k * 3 + 2] - lo[k * 3 + 2]) * 0.5;
-    nodeSphere[k * 4] = lo[k * 3] + hx;
-    nodeSphere[k * 4 + 1] = lo[k * 3 + 1] + hy;
-    nodeSphere[k * 4 + 2] = lo[k * 3 + 2] + hz;
-    nodeSphere[k * 4 + 3] = Math.sqrt(hx * hx + hy * hy + hz * hz);
-  }
+  // The tree's nodes are runs of splats in Morton order: put them in that order, here and on the GPU.
+  const sorted = tree.splats;
+  positions = sorted.positions;
+  alphas = alphasOf(sorted.colors);
+  // One message: with only part of the splats replaced, the scene would be drawn with holes.
+  sendSplats(0, 0, splatCount, positions, sorted.scales, sorted.quats, sorted.colors, false);
+  roots = [addTree(tree, 0, mergedBase, false)];
   // Packed and merged: what is left of the load-only data can go.
   scales = new Float32Array(0);
   quats = new Uint32Array(0);
   colors = new Uint32Array(0);
-  tree.scales = new Float32Array(0);
-  tree.quats = new Uint32Array(0);
-  tree.colors = new Uint32Array(0);
+  radii = new Float32Array(0);
   post({ type: 'done', count: splatCount, total: mergedBase + tree.nodes });
   runPendingSort();
+}
+
+/** The splats of `s` with alpha (0–255) of at least `threshold`. */
+function dropFaint(s: SplatArrays, threshold: number): SplatArrays {
+  const kept: number[] = [];
+  for (let i = 0; i < s.count; i++) if (s.colors[i] >>> 24 >= threshold) kept.push(i);
+  return kept.length === s.count ? s : inOrder(s, Uint32Array.from(kept));
+}
+
+/** Opacity (0–255) of each rgba. */
+function alphasOf(rgba: Uint32Array) {
+  const out = new Uint8Array(rgba.length);
+  for (let i = 0; i < out.length; i++) out[i] = rgba[i] >>> 24;
+  return out;
+}
+
+/** Splats `index[0]`, `index[1]`… of `s`. */
+function inOrder(s: SplatArrays, index: Uint32Array): SplatArrays {
+  const take = <T extends Float32Array | Uint32Array>(old: T, per: number, make: (n: number) => T) => {
+    const next = make(index.length * per);
+    for (let j = 0; j < index.length; j++) for (let a = 0; a < per; a++) next[j * per + a] = old[index[j] * per + a];
+    return next;
+  };
+  return {
+    count: index.length,
+    positions: take(s.positions, 3, (n) => new Float32Array(n)),
+    scales: take(s.scales, 3, (n) => new Float32Array(n)),
+    quats: take(s.quats, 1, (n) => new Uint32Array(n)),
+    colors: take(s.colors, 1, (n) => new Uint32Array(n)),
+  };
+}
+
+/** Adds a LOD tree to what the walk reads; its splats start at GPU index `first`, its merged ones at `merged`. Returns its root. */
+function addTree(tree: LodTree, first: number, merged: number, coarse: boolean) {
+  const root = nodeRanges.take(tree.nodes);
+  nodeCount = nodeRanges.end;
+  if (nodeBox.length < nodeCount * 6) {
+    // Exact for a whole scene; with room to spare once parts keep coming.
+    const room = root === 0 ? nodeCount : Math.ceil(nodeCount * 1.5);
+    const data = new Float32Array(room * NODE), box = new Float32Array(room * 6), least = new Float32Array(room);
+    least.set(nodeMinRadius);
+    nodeMinRadius = least;
+    data.set(nodeData);
+    box.set(nodeBox);
+    nodeData = data;
+    nodeInts = new Int32Array(data.buffer);
+    nodeBox = box;
+  }
+  const { lo, hi } = tree;
+  for (let k = 0; k < tree.nodes; k++) {
+    const n = (root + k) * NODE;
+    const hx = (hi[k * 3] - lo[k * 3]) * 0.5, hy = (hi[k * 3 + 1] - lo[k * 3 + 1]) * 0.5, hz = (hi[k * 3 + 2] - lo[k * 3 + 2]) * 0.5;
+    nodeData[n] = lo[k * 3] + hx;
+    nodeData[n + 1] = lo[k * 3 + 1] + hy;
+    nodeData[n + 2] = lo[k * 3 + 2] + hz;
+    nodeData[n + 3] = Math.sqrt(hx * hx + hy * hy + hz * hz);
+    nodeData[n + 4] = tree.maxRadius[k];
+    for (let a = 0; a < 3; a++) {
+      nodeData[n + MEAN + a] = tree.mean[k * 3 + a];
+      nodeBox[(root + k) * 6 + a] = lo[k * 3 + a];
+      nodeBox[(root + k) * 6 + 3 + a] = hi[k * 3 + a];
+    }
+    nodeData[n + RADIUS] = tree.radius[k];
+    nodeInts[n + SIZE] = tree.size[k];
+    nodeInts[n + CHILD] = tree.child[k] < 0 ? -1 : root + tree.child[k];
+    nodeInts[n + CHILDREN] = tree.children[k] | (coarse ? COARSE : 0);
+    nodeInts[n + FIRST] = first + tree.first[k];
+    nodeInts[n + STAND_IN] = merged + k;
+  }
+  // Children come after their parent.
+  for (let k = tree.nodes - 1; k >= 0; k--) {
+    let least = tree.radius[k];
+    for (let c = tree.child[k], end = c + tree.children[k]; c < end; c++) least = Math.min(least, nodeMinRadius[root + c]);
+    nodeMinRadius[root + k] = least;
+  }
+  if (floorCut) cutNodes(floorCut, root, root + tree.nodes);
+  return root;
+}
+
+/** Lowest and highest centre of the nodes `from`…`to`, along the floor cut's up. */
+function cutNodes({ axis, sign }: { axis: number; sign: number }, from: number, to: number) {
+  for (let k = from; k < to; k++) {
+    const lo = sign * nodeBox[k * 6 + axis], hi = sign * nodeBox[k * 6 + 3 + axis];
+    nodeData[k * NODE + LOW] = Math.min(lo, hi);
+    nodeData[k * NODE + HIGH] = Math.max(lo, hi);
+  }
+}
+
+// ─── Scenes in parts (.lods) ──────────────────────────────────────────────────
+async function loadParts(url: string, alphaThreshold: number, room: number, token: number, signal: AbortSignal) {
+  const file = await PartsFile.open(url, signal);
+  const { header } = file;
+  const totalBytes = header.overview[1] + (header.grid?.blob[1] ?? 0);
+  if (token !== loadToken) return;
+  post({ type: 'progress', loadedBytes: 0, totalBytes });
+  const first = (fresh: boolean) => Promise.all([file.read(header.overview, signal, fresh).then(decodeSpz), file.grid(signal, fresh)]);
+  const [overview, grid] = await first(false).catch(() => first(true));
+  if (token !== loadToken) return;
+  const coarse = header.parts.reduce((sum, p) => sum + p.levels[0].count, 0);
+  if (coarse !== overview.count) throw new Error('La escena por partes está dañada');
+  post({ type: 'begin', capacity: Math.ceil(coarse * 1.5) + header.parts.length * 2 * BLOCK_SPLATS });
+  giant = header.giant;
+  occluders = grid?.occluders ?? null;
+  positions = overview.positions;
+  splatCount = overview.count;
+  if (grid) post({ type: 'grid', grid: grid.voxels }, [grid.voxels.bits.buffer]);
+  streamed = { file, parts: [], wanted: [], loading: 0, loadedBytes: totalBytes, alphaThreshold, token, overview, starts: [0], room };
+  header.parts.forEach(({ levels }, i) => {
+    streamed!.starts.push(streamed!.starts[i] + levels[0].count);
+    const { root, ...part } = addPart(coarsest(i), true);
+    roots.push(root);
+    streamed!.parts.push({ level: 0, target: 0, busy: false, seen: true, ...part });
+  });
+  post({ type: 'done', count: header.splats, total: gpuEnd, revealQuantiles: Float32Array.from(header.quantiles) });
+  runPendingSort();
+}
+
+/** The splats of a part's coarsest level. */
+function coarsest(i: number): SplatArrays {
+  const { overview: o, starts } = streamed!, at = starts[i], end = starts[i + 1];
+  return {
+    count: end - at, positions: o.positions.subarray(at * 3, end * 3), scales: o.scales.subarray(at * 3, end * 3),
+    quats: o.quats.subarray(at, end), colors: o.colors.subarray(at, end),
+  };
+}
+
+/** Builds the tree of a part's splats and sends them to the GPU, where there is room. */
+function addPart(s: SplatArrays, coarse: boolean) {
+  const own = new Float32Array(s.count);
+  for (let i = 0; i < s.count; i++) own[i] = splatRadius(s, i);
+  const [origin, size] = sceneBox(s.positions, s.count);
+  const tree = buildLod(s.positions, s.scales, s.quats, s.colors, own, s.count, origin, size);
+  const sorted = tree.splats;
+  const place = (count: number): [number, number] => {
+    const length = Math.ceil(count / BLOCK_SPLATS) * BLOCK_SPLATS;
+    return [gpuRanges.take(length), length];
+  };
+  const gpu = [place(s.count), place(tree.nodes)];
+  const [[first], [merged]] = gpu;
+  sendSplats(first, 0, s.count, sorted.positions, sorted.scales, sorted.quats, sorted.colors, false);
+  sendSplats(merged, 0, tree.nodes, tree.mean, tree.scales, tree.quats, tree.colors, false);
+  const picks: PickSplats = { count: s.count, positions: sorted.positions, alphas: alphasOf(sorted.colors) };
+  const root = addTree(tree, first, merged, coarse);
+  return { root, picks, gpu, nodes: [root, tree.nodes] as Part['nodes'] };
+}
+
+/** Puts a part at another level of detail; the room of the one it had can be used again. */
+function replacePart(i: number, level: number, splats: SplatArrays) {
+  const { parts, file } = streamed!, part = parts[i];
+  nodeRanges.give(...part.nodes); // only the walk reads them, and it starts from `roots`
+  retired.push(...part.gpu);
+  const { root, ...rest } = addPart(splats, level < file.header.parts[i].levels.length - 1);
+  roots[i] = root;
+  Object.assign(part, rest, { level, busy: false });
+}
+
+/** Over the room there is, parts out of view go back to their coarsest level, the least needed first (`need`). */
+function makeRoom(need: (i: number) => number) {
+  const { parts, room } = streamed!;
+  let used = gpuRanges.used;
+  if (used <= room) return;
+  const away = parts.flatMap((part, i) => (part.level > 0 && !part.busy && !part.seen ? [i] : [])).sort((a, b) => need(a) - need(b));
+  for (const i of away) {
+    if (used <= room * ROOM_AHEAD) break;
+    used -= parts[i].gpu.reduce((sum, [, length]) => sum + length, 0);
+    replacePart(i, 0, coarsest(i));
+    parts[i].target = 0;
+  }
+  if (away.length > 0) post({ type: 'detail', loadedBytes: streamed!.loadedBytes });
+}
+
+/**
+ * Works out which parts need more detail for this camera: those whose splats look bigger than the merge size the
+ * walk settled on (`px`), first the ones in view, biggest first. Those out of view (or
+ * behind a wall) come after and never at full detail: in a room everything is near, and it would all be downloaded. Once the budget is full `px` grows, and parts under it stop being downloaded.
+ */
+function chooseParts(header: PartsHeader, viewProj: Float32Array, view: Float32Array, lod: LodParams, px: number, inView: (cx: number, cy: number, cw: number, half: number, radius: number) => boolean) {
+  const scene = streamed!;
+  const priority = new Map<number, number>(), sizes: number[] = [];
+  const ahead = gpuRanges.used < scene.room * ROOM_AHEAD;
+  const vp = viewProj;
+  header.parts.forEach(({ center: [x, y, z], half, maxRadius, levels }, i) => {
+    const part = scene.parts[i];
+    const at = (row: number) => view[row] * x + view[4 + row] * y + view[8 + row] * z + view[12 + row];
+    const nearest = Math.max(Math.hypot(at(0), at(1), at(2)) - half, NEAR_CULL);
+    const pxPerUnit = lod.focalPx / (lod.ortho ? 1 : nearest);
+    const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+    const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12], cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
+    const seen = inView(cx, cy, cw, half, maxRadius);
+    const wanted = wantedLevel(levels, part.level, pxPerUnit, Math.max(px, 1));
+    part.seen = seen;
+    part.target = seen ? wanted : ahead ? Math.max(part.level, Math.min(wanted, levels.length - 2)) : part.level;
+    sizes[i] = levels[0].radius * pxPerUnit;
+    if (part.busy || part.target === part.level) return;
+    priority.set(i, levels[part.level].radius * pxPerUnit + (seen ? 1e6 : 0));
+  });
+  scene.wanted = [...priority.keys()].sort((a, b) => priority.get(a)! - priority.get(b)!); // the most wanted last
+  makeRoom((i) => sizes[i]);
+  downloadParts();
+}
+
+function downloadParts() {
+  const scene = streamed;
+  while (scene && scene.loading < PART_DOWNLOADS && scene.wanted.length > 0) {
+    const i = scene.wanted.pop()!;
+    if (!scene.parts[i].seen && gpuRanges.used >= scene.room * ROOM_AHEAD) continue;
+    scene.loading++;
+    scene.parts[i].busy = true;
+    void refinePart(scene, i, scene.parts[i].target).finally(() => {
+      scene.loading--;
+      if (streamed === scene) downloadParts();
+    });
+  }
+}
+
+async function refinePart(scene: NonNullable<typeof streamed>, i: number, level: number) {
+  const { levels } = scene.file.header.parts[i];
+  const blob = levels[level].blob!;
+  const signal = abortController?.signal;
+  for (let attempt = 0; signal; attempt++) {
+    try {
+      const splats = dropFaint(await decodeSpz(await scene.file.read(blob, signal, attempt > 0)), scene.alphaThreshold);
+      if (scene.token !== loadToken) return;
+      replacePart(i, level, splats);
+      scene.loadedBytes += blob[1];
+      post({ type: 'detail', loadedBytes: scene.loadedBytes });
+      return;
+    } catch (error) {
+      if (signal.aborted || scene.token !== loadToken) return;
+      if (attempt === PART_RETRIES) {
+        // It stays busy, so it is not asked for again: the scene goes on with that part's coarser level.
+        console.warn(`No se pudo descargar el detalle de la parte ${i}:`, error);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
 }
 
 /** Bounding box of the splats (when the scene is too small for a voxel grid). */
@@ -397,184 +667,136 @@ function sceneBox(p: Float32Array, n: number): [number[], number[]] {
   return [lo, hi.map((h, a) => Math.max(h - lo[a], 1e-6))];
 }
 
-// ─── Sorting ──────────────────────────────────────────────────────────────────
+// ─── Listing what to draw ─────────────────────────────────────────────────────
 /** `frustum`: tight culling (only splats that can reach the screen); null keeps the loose margin. */
 function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustum: FrustumParams | null) {
   const start = performance.now();
-  const n = splatCount;
-  // Sized to the position arrays' capacity (no regrowth while streaming); shrinks once they are trimmed.
-  const capacity = Math.max(n, positions.length / 3);
-  if (!order || order.length < n || order.length > capacity * 1.25) order = new Uint32Array(capacity);
-  if (depthScratch.length !== order.length) {
-    depthScratch = new Float32Array(order.length);
-    indexScratch = new Uint32Array(order.length);
-    keyScratch = new Uint16Array(order.length);
-    untilScratch = new Uint8Array(order.length);
+  const room = nodeBox.length / 6;
+  if (listNode.length < room) {
+    listNode = new Uint32Array(room);
+    listUntil = new Uint8Array(room);
+    openNode = new Uint32Array(room);
+    openFrom = new Uint8Array(room);
+    openTo = new Uint8Array(room);
+    singleScratch = new Uint32Array(room);
   }
-  const counting = !!tree && lod.budget > 0;
-  if (tree && counting && openNode.length < tree.nodes) {
-    openNode = new Uint32Array(tree.nodes);
-    openDepth = new Float32Array(tree.nodes);
-    openFrom = new Uint8Array(tree.nodes);
-    openTo = new Uint8Array(tree.nodes);
-  }
-
+  if (runScratch.length < room + gpuEnd / RUN) runScratch = new Uint32Array(room + Math.ceil(gpuEnd / RUN));
   const vp = viewProj;
-  const p = positions;
   const dz0 = view[2], dz1 = view[6], dz2 = view[10], dz3 = view[14];
-  const hideNoise = lod.hideNoise;
   const cut = lod.cutBelow;
   const cutAxis = cut ? cut.axis : 0, cutSign = cut ? cut.sign : 0;
   let cutHeight = 0;
   if (cut) {
-    const key = `${cut.axis},${cut.sign},${cut.floor},${cut.voxel},${n}`;
-    if (floorCut?.key !== key) floorCut = { key, height: floorCutHeight(p, n, cut.axis, cut.sign, cut.floor, cut.voxel) };
+    const key = `${cut.axis},${cut.sign},${cut.floor},${cut.voxel}`;
+    if (floorCut?.key !== key) {
+      // A scene in parts brings it worked out, for the viewer's own up axis; for another, its coarse version has to do.
+      const known = streamed?.file.header.cut;
+      const height = known && known.axis === cut.axis && known.sign === cut.sign
+        ? known.height
+        : floorCutHeight(positions, splatCount, cut.axis, cut.sign, cut.floor, cut.voxel);
+      floorCut = { key, axis: cut.axis, sign: cut.sign, height };
+      cutNodes(floorCut, 0, nodeCount);
+    }
     cutHeight = floorCut.height;
   }
   const occ = frustum && occluders ? occlusionMap(occluders, view, frustum.scaleX, frustum.scaleY, 1 + frustum.margin, frustum.travel) : null;
   const test = frustum && frustumTest(frustum);
-  // reachesScreen's constants as locals: its fast path is inlined below.
-  const tTravel = test ? test.travel : 0, tInner = test ? test.inner : 0, tCap = test ? test.cap : 0;
-  const tSlideX = test ? test.slideX : 0, tSlideY = test ? test.slideY : 0;
-  const ids = gpuIndex;
-  // While streaming (no tree yet) a budget keeps a stable share of the splats in view.
-  const keep = !tree && lod.budget > 0 && lastCandidates > lod.budget ? lod.budget / lastCandidates : 1;
   const scaleOf = (d: number) => lod.focalPx / (lod.ortho ? 1 : -d);
 
-  let visible = 0, minDepth = Infinity, maxDepth = -Infinity;
-  /** Splats the loose margin would keep that cannot reach the screen. */
-  let offscreen = 0;
-  /** In-view giant and needle splats skipped (noise.ts). */
-  let noisy = 0;
-  /** In-view splats under the floor (floor cut). */
-  let underground = 0;
-  /** Splats hidden behind the first layer the camera sees (hide-unseen, occlusion.ts). */
-  let occluded = 0;
-  /** Splats drawn as part of a merged LOD splat (or, while streaming, left out by the budget). */
+  /** Nodes listed, and the splats they stand for (what the GPU has to look at). */
+  let listed = 0, splats = 0;
+  /** Splats of whole nodes dropped: off the screen, under the floor, or behind the first layer the camera sees. */
+  let offscreen = 0, underground = 0, occluded = 0;
+  /** Splats saved by drawing merged ones. */
   let merged = 0;
-  let candidates = 0;
   /** Nodes listed in openNode by the last walk. */
   let opened = 0;
 
-  const emit = (d: number, index: number, until: number) => {
-    depthScratch[visible] = d;
-    indexScratch[visible] = index;
-    untilScratch[visible] = until;
-    visible++;
-    if (d < minDepth) minDepth = d;
-    if (d > maxDepth) maxDepth = d;
-  };
-
-  /** Splats j…end − 1 one by one (a leaf, or the whole scene while streaming); `until` as in untilScratch. */
-  const scan = (from: number, end: number, until: number) => {
-    for (let j = from; j < end; j++) {
-      const x = p[j * 3], y = p[j * 3 + 1], z = p[j * 3 + 2];
-      const d = dz0 * x + dz1 * y + dz2 * z + dz3; // view-space z (more negative = farther)
-      if (d > -NEAR_CULL) continue; // behind the eye (also for orthographic)
-      const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
-      if (cw <= 1e-4) continue;
-      const lim = cw * CULL_MARGIN;
-      const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12];
-      const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
-      const loose = cx >= -lim && cx <= lim && cy >= -lim && cy <= lim;
-      if (test) {
-        // reachesScreen (frustum.ts) inlined: a function call per splat costs ~25 % more sort time.
-        const ax = cx < 0 ? -cx : cx, ay = cy < 0 ? -cy : cy;
-        const capW = tCap * (cw + tTravel); // pastShaderLimit: also beside a moving camera
-        const kx = ax * (cw - tTravel), ky = ay * (cw - tTravel);
-        const inX = cw * (cw * tInner + tSlideX), inY = cw * (cw * tInner + tSlideY);
-        if (ax > capW + tSlideX || ay > capW + tSlideY || ((kx > inX || ky > inY) && (kx > cw * (cw * tCap + tSlideX) || ky > cw * (cw * tCap + tSlideY) || !footprintReaches(cx, cy, cw, kx, ky, inX, inY, radii[j] * ALPHA_REACH[alphas[j]], test)))) {
-          if (loose) offscreen++;
-          continue;
-        }
-      } else if (!loose) {
-        continue;
-      }
-      if (hideNoise && noise[j] !== 0) {
-        noisy++;
-        continue;
-      }
-      if (cut && cutSign * p[j * 3 + cutAxis] < cutHeight) {
-        underground++;
-        continue;
-      }
-      if (occ && isOccluded(occ, cx, cy, cw, radii[j] * ALPHA_REACH[alphas[j]])) {
-        occluded++;
-        continue;
-      }
-      const index = ids ? ids[j] : j;
-      candidates++;
-      if (keep < 1 && hash01(index) >= keep) {
-        merged++;
-        continue;
-      }
-      emit(d, index, until);
-    }
-  };
-
   /**
    * The tree, top-down: nodes off the screen, hidden or under the floor cut are skipped whole; a node whose
-   * merged splat is under `px` pixels on screen is drawn as that one splat; leaves fall back to `scan`.
-   * `counting` also counts what each larger merge size would draw (histogram, untilScratch, openNode): a
-   * node's merged splat stands in for it from its own size on screen up to the smallest of its ancestors',
-   * and its splats (or children) are drawn below that.
+   * merged splat is under `px` pixels on screen is drawn as that one splat; leaves are listed for the GPU to
+   * cull splat by splat. `counting` also counts what each larger merge size would list (histogram, listUntil,
+   * openNode): a node's merged splat stands in for it from its own size on screen up to the smallest of its
+   * ancestors', and its splats (or children) are listed below that. Without it, a node that is listed whole
+   * whatever its children say goes in as one stretch of splats, and the walk stops once past `limit`.
    */
-  const walk = (t: LodTree, px: number) => {
-    visible = 0; minDepth = Infinity; maxDepth = -Infinity;
-    offscreen = noisy = underground = occluded = merged = candidates = opened = 0;
+  const walk = (px: number, counting: boolean, limit = Infinity) => {
+    listed = splats = offscreen = underground = occluded = merged = opened = 0;
     if (counting) histogram.fill(0);
-    const s = nodeSphere;
+    const s = nodeData, ints = nodeInts;
     let sp = 0;
-    nodeStack[0] = 0;
-    parentBin[0] = HIST_BINS;
-    sp++;
-    while (sp > 0) {
+    for (const root of roots) {
+      nodeStack[sp] = root;
+      parentInside[sp] = 0;
+      parentBin[sp++] = HIST_BINS;
+    }
+    while (sp > 0 && splats <= limit) {
       const k = nodeStack[--sp], upBin = parentBin[sp];
-      const bx = s[k * 4], by = s[k * 4 + 1], bz = s[k * 4 + 2], half = s[k * 4 + 3], maxRadius = t.maxRadius[k];
+      const n = k * NODE, count = ints[n + SIZE];
+      const bx = s[n], by = s[n + 1], bz = s[n + 2], half = s[n + 3], maxRadius = s[n + 4];
       const world = half + maxRadius * FOOTPRINT;
-      const d = dz0 * bx + dz1 * by + dz2 * bz + dz3;
+      const d = dz0 * bx + dz1 * by + dz2 * bz + dz3; // view-space z (more negative = farther)
       if (d - world > -NEAR_CULL) continue; // all of it behind the eye
       const ahead = d + world < -NEAR_CULL;
-      const leaf = t.child[k] < 0;
+      const leaf = ints[n + CHILD] < 0;
+      let inside = parentInside[sp];
+      /** Whether some node under this one may still be hidden as a whole. */
+      let hideable = false;
       if (ahead) {
-        const cw = vp[3] * bx + vp[7] * by + vp[11] * bz + vp[15];
-        const cx = vp[0] * bx + vp[4] * by + vp[8] * bz + vp[12];
-        const cy = vp[1] * bx + vp[5] * by + vp[9] * bz + vp[13];
-        if (test && !nodeReachesScreen(cx, cy, cw, half, maxRadius, test)) {
-          offscreen += t.size[k];
-          continue;
-        }
-        // Leaves skip it: a big footprint is a slow test, and `scan` tests each of their few splats anyway.
-        if (occ && !leaf && nodeOccluded(occ, cx, cy, cw, half, maxRadius)) {
-          occluded += t.size[k];
-          continue;
+        const tested = occ !== null && count >= OCCLUSION_NODE;
+        if (inside === 0 || tested) {
+          const cw = vp[3] * bx + vp[7] * by + vp[11] * bz + vp[15];
+          const cx = vp[0] * bx + vp[4] * by + vp[8] * bz + vp[12];
+          const cy = vp[1] * bx + vp[5] * by + vp[9] * bz + vp[13];
+          if (inside === 0) {
+            if (test && !nodeReachesScreen(cx, cy, cw, half, maxRadius, test)) {
+              offscreen += count;
+              continue;
+            }
+            // Every centre under it lies within `half` of its own, in a sphere no larger: all ahead of the eye, all on screen.
+            if (d + world + half < -NEAR_CULL && (!test || nodeInsideScreen(cx, cy, cw, half, test))) inside = 1;
+          }
+          if (tested) {
+            if (nodeOccluded(occ!, cx, cy, cw, half, maxRadius)) {
+              occluded += count;
+              continue;
+            }
+            hideable = cw + half > occ!.nearest;
+          }
         }
       }
       let straddle = false;
       if (cut) {
-        const low = cutSign > 0 ? t.lo[k * 3 + cutAxis] : -t.hi[k * 3 + cutAxis];
-        const high = cutSign > 0 ? t.hi[k * 3 + cutAxis] : -t.lo[k * 3 + cutAxis];
-        if (high < cutHeight) {
-          underground += t.size[k];
+        if (s[n + HIGH] < cutHeight) {
+          underground += count;
           continue;
         }
-        straddle = low < cutHeight; // its merged splat would carry what the cut drops
+        straddle = s[n + LOW] < cutHeight; // its merged splat would carry what the cut drops
+      }
+      // Listed whole: nothing under it can be off screen, hidden, cut or small enough to merge.
+      if (!counting && ahead && !straddle && (leaf || (inside === 1 && !hideable))
+        && (px === 0 || nodeMinRadius[k] * scaleOf(d - half) * 0.999 >= px)) {
+        listNode[listed++] = k;
+        splats += count;
+        continue;
       }
       // Size on screen of the merged splat, or Infinity when it cannot stand in for the node.
       // shortcut: merged splats include the noise splats under them, so with hide-noise on a far merged splat still
       // carries some of a giant's colour; upgrade: merge without noise splats and draw those apart while it is off.
-      let size = Infinity, dm = 0;
+      let size = Infinity;
       if (ahead && !straddle) {
-        const mx = t.mean[k * 3], my = t.mean[k * 3 + 1], mz = t.mean[k * 3 + 2];
-        dm = dz0 * mx + dz1 * my + dz2 * mz + dz3;
+        const mx = s[n + MEAN], my = s[n + MEAN + 1], mz = s[n + MEAN + 2];
+        const dm = dz0 * mx + dz1 * my + dz2 * mz + dz3;
         if (dm < -NEAR_CULL) {
           // Hide-unseen off keeps the loose rule: the merged centre must be in the loose box, like a splat's.
           const cw = vp[3] * mx + vp[7] * my + vp[11] * mz + vp[15], lim = cw * CULL_MARGIN;
           const cx = vp[0] * mx + vp[4] * my + vp[8] * mz + vp[12], cy = vp[1] * mx + vp[5] * my + vp[9] * mz + vp[13];
-          if (test || (cx >= -lim && cx <= lim && cy >= -lim && cy <= lim)) size = t.radius[k] * scaleOf(dm);
+          if (test || (cx >= -lim && cx <= lim && cy >= -lim && cy <= lim)) size = s[n + RADIUS] * scaleOf(dm);
           if (size < px) {
-            emit(dm, mergedBase + k, upBin);
-            merged += t.size[k] - 1;
+            listNode[listed] = k | MERGED;
+            listUntil[listed++] = upBin;
+            splats++;
+            merged += count - 1;
             if (counting) {
               histogram[0]++;
               histogram[upBin]--;
@@ -589,105 +811,125 @@ function sort(viewProj: Float32Array, view: Float32Array, lod: LodParams, frustu
         histogram[bin]++;
         histogram[upBin]--;
         openNode[opened] = k;
-        openDepth[opened] = dm;
         openFrom[opened] = bin;
         openTo[opened] = upBin;
         opened++;
       }
       if (leaf) {
-        const before = visible;
-        scan(t.first[k], t.first[k] + t.size[k], bin);
+        listNode[listed] = k;
+        listUntil[listed++] = bin;
+        splats += count;
         if (counting) {
-          histogram[0] += visible - before;
-          histogram[bin] -= visible - before;
+          histogram[0] += count;
+          histogram[bin] -= count;
         }
       } else {
-        for (let c = t.child[k]; c < t.child[k] + t.children[k]; c++) {
+        // Last child first, so leaves come out in Morton order and neighbours join into full runs.
+        const first = ints[n + CHILD];
+        for (let c = first + (ints[n + CHILDREN] & 255) - 1; c >= first; c--) {
           nodeStack[sp] = c;
           parentBin[sp] = bin;
+          parentInside[sp] = inside;
           sp++;
         }
       }
     }
   };
 
-  if (!tree || (lod.minPx <= 0 && !counting)) {
-    // Streaming, or nothing to merge: splat by splat is faster than walking the tree (about a third, with nothing merged).
-    scan(0, n, HIST_BINS);
-    if (!tree) lastCandidates = candidates;
-  } else {
-    // With a budget the walk starts just below last sort's merge size: walking down to a small one costs as much
-    // as drawing everything.
-    let px = lod.minPx;
-    if (counting) px = Math.max(px, budgetPx * 0.9);
-    walk(tree, px);
-    if (counting && px > lod.minPx && visible < lod.budget * 0.8) {
-      // Well under budget: the size it needs dropped (the camera came closer, the budget grew). Start over from the preset's.
-      px = lod.minPx;
-      walk(tree, px);
+  // With a budget the walk starts just below last sort's merge size: walking down to a small one costs as much
+  // as drawing everything.
+  // Far from the budget there is nothing to count; if it is passed after all, the walk starts again counting.
+  let counting = lod.budget > 0 && (nearBudget || budgetPx > lod.minPx);
+  // While the camera moves, last sort's merge size does as long as it lands near the budget: no counting either, and
+  // the detail does not breathe. The sort once it rests settles the exact one.
+  const hold = counting && lod.moving && budgetPx > lod.minPx;
+  let px = hold ? budgetPx : lod.minPx;
+  if (hold || !counting) {
+    const most = lod.budget === 0 ? Infinity : lod.budget * (hold ? HOLD_MOST : 1);
+    walk(px, false, most);
+    counting = splats > most || (hold && splats < lod.budget * HOLD_LEAST);
+  }
+  if (counting) {
+    px = Math.max(lod.minPx, budgetPx * 0.9);
+    walk(px, true);
+  }
+  while (px > lod.minPx && splats < lod.budget * 0.8) {
+    // Well under budget: the size it needs dropped (the camera came closer, the budget grew).
+    px = Math.max(lod.minPx, px < 2 * HIST_MIN ? 0 : px * 0.6);
+    walk(px, counting);
+  }
+  if (counting && splats > lod.budget) {
+    // Over budget: the smallest larger merge size that fits. Keep what it still draws, add the nodes it merges.
+    const first = binAbove(px);
+    let count = 0, b = 0;
+    for (; ; b++) {
+      count += histogram[b];
+      if (b === HIST_BINS - 1 || (b >= first && count <= lod.budget)) break;
     }
-    if (counting && visible > lod.budget) {
-      // Over budget: the smallest larger merge size that fits. Keep what it still draws, add the nodes it merges.
-      const first = binAbove(px);
-      let count = 0, b = 0;
-      for (; ; b++) {
-        count += histogram[b];
-        if (b === HIST_BINS - 1 || (b >= first && count <= lod.budget)) break;
-      }
-      px = HIST_MIN * 2 ** (b / HIST_STEPS);
-      let w = 0;
-      merged = 0; minDepth = Infinity; maxDepth = -Infinity;
-      for (let i = 0; i < visible; i++) {
-        if (untilScratch[i] <= b) continue;
-        const d = depthScratch[i], index = indexScratch[i];
-        depthScratch[w] = d;
-        indexScratch[w++] = index;
-        if (d < minDepth) minDepth = d;
-        if (d > maxDepth) maxDepth = d;
-        if (index >= mergedBase) merged += tree.size[index - mergedBase] - 1;
-      }
-      for (let j = 0; j < opened; j++) {
-        if (openFrom[j] > b || openTo[j] <= b) continue;
-        const d = openDepth[j], k = openNode[j];
-        depthScratch[w] = d;
-        indexScratch[w++] = mergedBase + k;
-        if (d < minDepth) minDepth = d;
-        if (d > maxDepth) maxDepth = d;
-        merged += tree.size[k] - 1;
-      }
-      // Self-check: the walk's count for this size is exactly what the trimmed list holds.
-      if (import.meta.env?.DEV && w !== count) console.error(`LOD: el presupuesto contó ${count} y quedaron ${w}`);
-      visible = w;
+    px = binSize(b);
+    let w = 0;
+    splats = merged = 0;
+    for (let i = 0; i < listed; i++) {
+      if (listUntil[i] <= b) continue;
+      const node = listNode[i], size = nodeInts[(node & ~MERGED) * NODE + SIZE];
+      listNode[w++] = node;
+      splats += node >= MERGED ? 1 : size;
+      if (node >= MERGED) merged += size - 1;
     }
-    budgetPx = counting ? px : 0;
+    for (let j = 0; j < opened; j++) {
+      if (openFrom[j] > b || openTo[j] <= b) continue;
+      listNode[w++] = openNode[j] | MERGED;
+      splats++;
+      merged += nodeInts[openNode[j] * NODE + SIZE] - 1;
+    }
+    // Self-check: the walk's count for this size is exactly what the trimmed list holds.
+    if (import.meta.env?.DEV && splats !== count) console.error(`LOD: el presupuesto contó ${count} y quedaron ${splats}`);
+    listed = w;
   }
+  budgetPx = lod.budget > 0 ? px : 0;
+  nearBudget = lod.budget > 0 && splats > lod.budget * 0.95;
 
-  // 16-bit counting sort, ascending view z → farthest first (back-to-front).
-  bucketCounts.fill(0);
-  const range = maxDepth - minDepth;
-  const scale = range > 0 ? (SORT_BUCKETS - 1) / range : 0;
-  for (let i = 0; i < visible; i++) {
-    const key = Math.min(SORT_BUCKETS - 1, Math.max(0, ((depthScratch[i] - minDepth) * scale) | 0));
-    keyScratch[i] = key;
-    bucketCounts[key]++;
+  // Leaves next to each other join into one stretch of splats, cut into runs.
+  let runs = 0, singles = 0, from = 0, to = 0, coarse = false;
+  const flush = () => {
+    for (; from < to; from += RUN) runScratch[runs++] = (from | ((Math.min(RUN, to - from) - 1) << 27) | (coarse ? MERGED : 0)) >>> 0;
+  };
+  for (let i = 0; i < listed; i++) {
+    const node = listNode[i];
+    if (node >= MERGED) {
+      singleScratch[singles++] = nodeInts[(node & ~MERGED) * NODE + STAND_IN];
+      continue;
+    }
+    const first = nodeInts[node * NODE + FIRST], merges = (nodeInts[node * NODE + CHILDREN] & COARSE) !== 0;
+    if (first !== to || merges !== coarse) {
+      flush();
+      from = first;
+      coarse = merges;
+    }
+    to = first + nodeInts[node * NODE + SIZE];
   }
-  let sum = 0;
-  for (let b = 0; b < SORT_BUCKETS; b++) {
-    const c = bucketCounts[b];
-    bucketCounts[b] = sum;
-    sum += c;
-  }
-  for (let i = 0; i < visible; i++) {
-    order[bucketCounts[keyScratch[i]]++] = indexScratch[i];
-  }
+  flush();
+  const entries = new Uint32Array(runs + singles);
+  entries.set(runScratch.subarray(0, runs));
+  entries.set(singleScratch.subarray(0, singles), runs);
 
-  const out = order;
-  order = null; // lent to the main thread until it is recycled
-  post({ type: 'sorted', order: out, visible, sortMs: performance.now() - start, lodCulled: merged, offscreen, noisy, occluded, underground }, [out.buffer]);
+  const occlusion = occ && packOcclusion(occ, viewProj);
+  post({
+    type: 'sorted',
+    list: { entries, runs, singles, giant, cut: cut && { axis: cutAxis, sign: cutSign, height: cutHeight }, occlusion },
+    splats, trimmed: px > lod.minPx, sortMs: performance.now() - start, lodCulled: merged, offscreen, occluded, underground,
+  }, occlusion ? [entries.buffer, occlusion.cells.buffer] : [entries.buffer]);
+  if (streamed) {
+    // No list draws them from here on.
+    for (const range of retired) gpuRanges.give(...range);
+    retired = [];
+    chooseParts(streamed.file.header, viewProj, view, lod, px, (cx, cy, cw, half, radius) =>
+      !test || (nodeReachesScreen(cx, cy, cw, half, radius, test) && !(occ && nodeOccluded(occ, cx, cy, cw, half, radius))));
+  }
 }
 
 function runPendingSort() {
-  if (!pendingSort || !order || splatCount === 0) return;
+  if (!pendingSort || roots.length === 0) return;
   const { viewProj, view, lod, frustum } = pendingSort;
   pendingSort = null;
   sort(viewProj, view, lod, frustum);
@@ -697,23 +939,23 @@ function runPendingSort() {
 function pick(origin: [number, number, number], dir: [number, number, number], coneTan: number, coneRadius: number, near: number) {
   const [ox, oy, oz] = origin;
   const [dx, dy, dz] = dir;
-  const p = positions;
   let bestT = Infinity;
-  let best = -1;
-  for (let i = 0; i < splatCount; i++) {
-    if (alphas[i] < PICK_MIN_ALPHA) continue;
-    const vx = p[i * 3] - ox, vy = p[i * 3 + 1] - oy, vz = p[i * 3 + 2] - oz;
-    const t = vx * dx + vy * dy + vz * dz;
-    if (t <= near || t >= bestT) continue;
-    const perp2 = vx * vx + vy * vy + vz * vz - t * t;
-    const r = coneRadius + coneTan * t;
-    if (perp2 <= r * r) {
-      bestT = t;
-      best = i;
+  let hit: [number, number, number] | null = null;
+  for (const { positions: p, alphas: a, count } of streamed ? streamed.parts.map((part) => part.picks) : [{ positions, alphas, count: splatCount }]) {
+    for (let i = 0; i < count; i++) {
+      if (a[i] < PICK_MIN_ALPHA) continue;
+      const vx = p[i * 3] - ox, vy = p[i * 3 + 1] - oy, vz = p[i * 3 + 2] - oz;
+      const t = vx * dx + vy * dy + vz * dz;
+      if (t <= near || t >= bestT) continue;
+      const perp2 = vx * vx + vy * vy + vz * vz - t * t;
+      const r = coneRadius + coneTan * t;
+      if (perp2 <= r * r) {
+        bestT = t;
+        hit = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
+      }
     }
   }
-  if (best < 0) return null;
-  return [p[best * 3], p[best * 3 + 1], p[best * 3 + 2]] as [number, number, number];
+  return hit;
 }
 
 // ─── Messages ─────────────────────────────────────────────────────────────────
@@ -722,7 +964,7 @@ ctx.onmessage = (event: MessageEvent<MainToWorker>) => {
   switch (msg.type) {
     case 'load': {
       const token = ++loadToken;
-      load(msg.url, msg.alphaThreshold, msg.transform, token).catch((error: unknown) => {
+      load(msg, token).catch((error: unknown) => {
         if (token !== loadToken) return;
         if (error instanceof DOMException && error.name === 'AbortError') return;
         post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -738,10 +980,6 @@ ctx.onmessage = (event: MessageEvent<MainToWorker>) => {
       break;
     case 'sort':
       pendingSort = { viewProj: msg.viewProj, view: msg.view, lod: msg.lod, frustum: msg.frustum };
-      runPendingSort();
-      break;
-    case 'recycle':
-      order = msg.order;
       runPendingSort();
       break;
     case 'pick':

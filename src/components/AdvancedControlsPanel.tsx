@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, type ReactNode, type RefObject } from 'react';
-import { ArrowDownToLine, Box, Grid3x3, Compass, EyeOff, Sparkles, Sun, Moon, X } from 'lucide-react';
+import { ArrowDownToLine, Box, Grid3x3, Compass, EyeOff, Gauge, Sparkles, Sun, Moon, X } from 'lucide-react';
 import { Button, SegmentedControl, Slider } from 'glisse';
 import { SPLAT_BUDGETS, type CameraView, type LodQuality, type SplatViewerHandle } from '@/lib/viewerHandle';
 import { formatCompactNumber } from '@/lib/performanceBenchmark';
@@ -46,6 +46,7 @@ function readViewer(viewer: SplatViewerHandle | null) {
     budget: viewer?.getSplatBudget?.() ?? null,
     hideNoise: viewer?.getHideNoise?.() ?? null,
     cutUnderground: viewer?.getCutUnderground?.() ?? null,
+    adaptive: viewer?.getAdaptiveQuality?.() ?? null,
   };
 }
 
@@ -73,6 +74,7 @@ export default function AdvancedControlsPanel({
   const [budget, setBudget] = useState<number | null>(initial.budget);
   const [hideNoise, setHideNoise] = useState<boolean | null>(initial.hideNoise);
   const [cutUnderground, setCutUnderground] = useState<boolean | null>(initial.cutUnderground);
+  const [adaptive, setAdaptive] = useState<boolean | null>(initial.adaptive);
 
   // Sync state from viewer when panel becomes visible
   useEffect(() => {
@@ -88,6 +90,7 @@ export default function AdvancedControlsPanel({
     setBudget(s.budget);
     setHideNoise(s.hideNoise);
     setCutUnderground(s.cutUnderground);
+    setAdaptive(s.adaptive);
   }, [visible, viewerRef]);
 
   const handleApplyView = useCallback((view: CameraView) => {
@@ -268,6 +271,24 @@ export default function AdvancedControlsPanel({
     </Button>
   ) : null;
 
+  // Lower quality while moving, only on a GPU that cannot keep up
+  const adaptiveButton = adaptive !== null ? (
+    <Button
+      title="Bajar la resolución y los splats mientras se mueve la cámara, solo si la GPU no da abasto; al parar vuelve la calidad completa"
+      aria-pressed={adaptive}
+      size="md"
+      onClick={() => {
+        const next = !adaptive;
+        setAdaptive(next);
+        viewerRef.current?.setAdaptiveQuality?.(next);
+      }}
+      className={toggle}
+    >
+      <Gauge className="w-3.5 h-3.5" />
+      Calidad adaptable
+    </Button>
+  ) : null;
+
   const sceneButtons = (
     <>
       <Button size="md" title="Fondo claro / oscuro" onClick={onToggleSceneBackground} aria-pressed={sceneLight} className={pill}>
@@ -302,7 +323,7 @@ export default function AdvancedControlsPanel({
         {supportsSH && section('Armónicos esféricos', 'grid-cols-1', shControl)}
         {supportsLod && section('Calidad a distancia', 'grid-cols-1', lodControl, 'Calidad a distancia (LOD)')}
         {budget !== null && section('Máximo de splats', 'grid-cols-1', budgetControl, 'Máximo de splats dibujados')}
-        {(hideUnseenButton || hideNoiseButton || cutButton) && section('Splats', 'grid-cols-1', <>{hideUnseenButton}{hideNoiseButton}{cutButton}</>)}
+        {(hideUnseenButton || hideNoiseButton || cutButton || adaptiveButton) && section('Splats', 'grid-cols-1', <>{hideUnseenButton}{hideNoiseButton}{cutButton}{adaptiveButton}</>)}
         {section('Escena', 'grid-cols-3', sceneButtons)}
       </div>
     );
@@ -353,6 +374,7 @@ export default function AdvancedControlsPanel({
         {hideUnseenButton && <>{hideUnseenButton}{divider}</>}
         {hideNoiseButton && <>{hideNoiseButton}{divider}</>}
         {cutButton && <>{cutButton}{divider}</>}
+        {adaptiveButton && <>{adaptiveButton}{divider}</>}
         {sceneButtons}
         {/* Close */}
         <Button
