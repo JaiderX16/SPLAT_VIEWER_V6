@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, type ReactNode, type RefObject } from 'react';
-import { ArrowDownToLine, Box, Grid3x3, Compass, EyeOff, Gauge, Sparkles, Sun, Moon, X } from 'lucide-react';
+import { ArrowDownToLine, Box, Grid3x3, Compass, Droplet, EyeOff, Gauge, Sparkles, Sun, Moon, X } from 'lucide-react';
 import { Button, SegmentedControl, Slider } from 'glisse';
 import { SPLAT_BUDGETS, type CameraView, type LodQuality, type SplatViewerHandle } from '@/lib/viewerHandle';
 import { formatCompactNumber } from '@/lib/performanceBenchmark';
@@ -29,6 +29,9 @@ export interface AdvancedControlsPanelProps {
   /** True when the 3D scene background is light. */
   sceneLight: boolean;
   onToggleSceneBackground: () => void;
+  /** The panels' glass bends what lies behind it. */
+  liquidGlass: boolean;
+  onToggleLiquidGlass: () => void;
   /** Only the controls, for the mobile sheet (which brings its own title and back button). */
   embedded?: boolean;
 }
@@ -56,6 +59,8 @@ export default function AdvancedControlsPanel({
   onClose,
   sceneLight,
   onToggleSceneBackground,
+  liquidGlass,
+  onToggleLiquidGlass,
   embedded = false,
 }: AdvancedControlsPanelProps) {
   // Read at mount, not only in the effect below: the first layout is already the real one, so the phone sheet
@@ -306,6 +311,19 @@ export default function AdvancedControlsPanel({
     </>
   );
 
+  const glassButton = (
+    <Button
+      size="md"
+      title="Los paneles deforman lo que tienen detrás, como un cristal; apagado, solo lo difuminan y cuesta menos dibujarlos"
+      onClick={onToggleLiquidGlass}
+      className={toggle}
+      aria-pressed={liquidGlass}
+    >
+      <Droplet className="w-3.5 h-3.5" />
+      Cristal líquido
+    </Button>
+  );
+
   if (embedded) {
     // A titled section; its controls sit in an inset well (pad 6 + 32px pill r16 = 22).
     const section = (title: string, columns: string, children: ReactNode, label = title) => (
@@ -325,6 +343,7 @@ export default function AdvancedControlsPanel({
         {budget !== null && section('Máximo de splats', 'grid-cols-1', budgetControl, 'Máximo de splats dibujados')}
         {(hideUnseenButton || hideNoiseButton || cutButton || adaptiveButton) && section('Splats', 'grid-cols-1', <>{hideUnseenButton}{hideNoiseButton}{cutButton}{adaptiveButton}</>)}
         {section('Escena', 'grid-cols-3', sceneButtons)}
+        {section('Interfaz', 'grid-cols-1', glassButton)}
       </div>
     );
   }
@@ -376,6 +395,8 @@ export default function AdvancedControlsPanel({
         {cutButton && <>{cutButton}{divider}</>}
         {adaptiveButton && <>{adaptiveButton}{divider}</>}
         {sceneButtons}
+        {divider}
+        {glassButton}
         {/* Close */}
         <Button
           size="md"

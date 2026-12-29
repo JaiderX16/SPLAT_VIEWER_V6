@@ -11,6 +11,7 @@ import NavigationPanel from '@/components/NavigationPanel';
 import { estimateGaussianSplatVramMB, scoreBenchmark } from '@/lib/performanceBenchmark';
 import { isWebGPUAvailable } from '@/lib/webgpu-splat/SplatRenderer';
 import { useTheme } from '@/hooks/useTheme';
+import { useLiquidGlass } from '@/hooks/useLiquidGlass';
 import {
   resolveFormat,
   type CameraView,
@@ -275,6 +276,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
 
   const isMobile = useIsMobile();
   const { theme, toggleTheme } = useTheme();
+  const { liquidGlass, toggleLiquidGlass } = useLiquidGlass();
   // The 3D scene background follows the UI theme (palette field colors) until
   // the user flips it from the advanced panel; then it stays as chosen.
   const [sceneBgOverride, setSceneBgOverride] = useState<'light' | 'dark' | null>(null);
@@ -764,6 +766,8 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
           onClose={closeMobilePanel}
           sceneLight={sceneLight}
           onToggleSceneBackground={toggleSceneBackground}
+          liquidGlass={liquidGlass}
+          onToggleLiquidGlass={toggleLiquidGlass}
           embedded
         />
       ),
@@ -909,7 +913,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   ];
 
   return (
-    <div ref={appRef} className={`msv${isFallbackFullscreen ? ' msv--fullscreen-fallback' : ''}`} data-theme={theme}>
+    <div ref={appRef} className={`msv${isFallbackFullscreen ? ' msv--fullscreen-fallback' : ''}`} data-theme={theme} data-glisse-refraction={liquidGlass ? 'on' : 'off'}>
 
       {showUI && (
         <>
@@ -1046,6 +1050,8 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
             onClose={() => setAdvancedOpen(false)}
             sceneLight={sceneLight}
             onToggleSceneBackground={toggleSceneBackground}
+            liquidGlass={liquidGlass}
+            onToggleLiquidGlass={toggleLiquidGlass}
           />
         </>
       )}
