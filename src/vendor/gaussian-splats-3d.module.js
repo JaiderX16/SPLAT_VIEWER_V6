@@ -14092,6 +14092,13 @@ class Viewer {
         const sortViewDir = new THREE.Vector3(0, 0, -1);
         const lastSortViewPos = new THREE.Vector3();
         const sortViewOffset = new THREE.Vector3();
+        // The culling depends on the view's shape too: a resized viewer shows sides the last sort left out.
+        let lastSortScaleX = 0;
+        let lastSortScaleY = 0;
+        // Moves under the thresholds are skipped while the camera travels; once it rests, one more sort catches up.
+        const REST_MOTION = 1e-4;
+        const lastFrameViewDir = new THREE.Vector3();
+        const lastFrameViewPos = new THREE.Vector3();
         const queuedSorts = [];
 
         const partialSorts = [
@@ -14125,12 +14132,23 @@ class Viewer {
             sortViewDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
             angleDiff = sortViewDir.dot(lastSortViewDir);
             positionDiff = sortViewOffset.copy(this.camera.position).sub(lastSortViewPos).length();
+            const viewDistance = this.controls ? this.camera.position.distanceTo(this.controls.target) : 1;
+            const resting = sortViewDir.distanceTo(lastFrameViewDir) < REST_MOTION &&
+                            this.camera.position.distanceTo(lastFrameViewPos) < REST_MOTION * viewDistance;
+            lastFrameViewDir.copy(sortViewDir);
+            lastFrameViewPos.copy(this.camera.position);
+            const needsRefreshAtRest = resting && (sortViewDir.distanceTo(lastSortViewDir) > REST_MOTION ||
+                                                   positionDiff > REST_MOTION * viewDistance);
 
             if (!force) {
                 if (!this.splatMesh.dynamicMode && queuedSorts.length === 0) {
                     if (angleDiff <= 0.998) needsRefreshForRotation = true;
                     if (positionDiff >= 0.15) needsRefreshForPosition = true;
-                    if (!needsRefreshForRotation && !needsRefreshForPosition) return Promise.resolve(false);
+                    const projection = this.camera.projectionMatrix.elements;
+                    const needsRefreshForSize = projection[0] !== lastSortScaleX || projection[5] !== lastSortScaleY;
+                    if (!needsRefreshForRotation && !needsRefreshForPosition && !needsRefreshForSize && !needsRefreshAtRest) {
+                        return Promise.resolve(false);
+                    }
                 }
             }
 
@@ -14138,6 +14156,8 @@ class Viewer {
             let { splatRenderCount, shouldSortAll } = this.gatherSceneNodesForSort();
             shouldSortAll = shouldSortAll || forceSortAll;
             this.splatRenderCount = splatRenderCount;
+            const sortScaleX = this.camera.projectionMatrix.elements[0];
+            const sortScaleY = this.camera.projectionMatrix.elements[5];
 
             mvpMatrix.copy(this.camera.matrixWorld).invert();
             const mvpCamera = this.perspectiveCamera || this.camera;
@@ -14199,6 +14219,8 @@ class Viewer {
                 if (queuedSorts.length === 0) {
                     lastSortViewPos.copy(this.camera.position);
                     lastSortViewDir.copy(sortViewDir);
+                    lastSortScaleX = sortScaleX;
+                    lastSortScaleY = sortScaleY;
                 }
 
                 return true;
