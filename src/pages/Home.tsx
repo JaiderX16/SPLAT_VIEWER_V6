@@ -61,6 +61,9 @@ const GaussianSplatViewer = lazy(() => import('@/components/GaussianSplatViewer'
 // Escena local (carpeta model/): no está en git ni en la build, así que solo sale en desarrollo.
 export const DEFAULT_SCENE_URL = 'model/scene.splat';
 
+/** La escena con la que se abre la página (App.tsx). */
+export const START_SCENE_URL = 'https://huggingface.co/datasets/JaiderX16/MemorIA/resolve/main/constitucion.splat';
+
 const DEMO_SCENES: Array<{ name: string; url: string; format: LoadOptions['format'] }> = [
   ...(import.meta.env.DEV ? [{ name: 'Scene', url: DEFAULT_SCENE_URL, format: 'splat' as const }] : []),
   {
@@ -115,7 +118,7 @@ const DEMO_SCENES: Array<{ name: string; url: string; format: LoadOptions['forma
   },
   {
     name: 'parque-constitucion',
-    url: 'https://huggingface.co/datasets/JaiderX16/MemorIA/resolve/main/constitucion.splat',
+    url: START_SCENE_URL,
     format: 'splat',
   },
   {
@@ -547,8 +550,11 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     lodQualityRef.current = lodQuality;
   }, [framing, lodQuality]);
 
+  /** No scene can be opened now. WebGPU drops the one it is loading for the next; WebGL has to finish it. */
+  const busy = backend === 'detecting' || (isLoading && backend !== 'webgpu');
+
   const loadScene = useCallback(async (url: string, options?: SceneRequest['options'], nameHint = url) => {
-    if (isLoading || backend === 'detecting') return; // no overlapping loads
+    if (busy || (isLoading && lastRequestRef.current?.url === url)) return;
     if (lastRequestRef.current?.url !== url) {
       vrWantedRef.current = false; // asked for with the previous scene
       setVrError(null);
@@ -601,7 +607,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     } catch (e) {
       handleError(e instanceof Error ? e : new Error(String(e)));
     }
-  }, [applyNavigation, backend, editorView, getViewer, handleError, isLoading, pointCloudMode, revokeActiveObjectUrl]);
+  }, [applyNavigation, busy, editorView, getViewer, handleError, isLoading, pointCloudMode, revokeActiveObjectUrl]);
 
   useEffect(() => {
     if (!reopen || isLoading || backend === 'detecting') return;
@@ -611,14 +617,14 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
   }, [reopen, isLoading, backend, loadScene]);
 
   const handleLoadFile = useCallback(async (file: File, options: LoadOptions) => {
-    if (isLoading || backend === 'detecting') return;
+    if (busy) return;
     revokeActiveObjectUrl();
     const url = URL.createObjectURL(file);
     activeObjectUrlRef.current = url;
     setShowUploader(false);
     setMobileSheetState('idle');
     await loadScene(url, options, file.name);
-  }, [backend, isLoading, loadScene, revokeActiveObjectUrl]);
+  }, [busy, loadScene, revokeActiveObjectUrl]);
 
   const handleLoadURL = useCallback(async (url: string, options: LoadOptions) => {
     setShowUploader(false);
@@ -741,7 +747,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       state={converter.state}
       onConvert={converter.convert}
       onReset={converter.reset}
-      onView={backend === 'webgpu' && !isLoading ? (file) => {
+      onView={backend === 'webgpu' ? (file) => {
         setShowConverter(false);
         void handleLoadFile(file, DEFAULT_LOAD_OPTIONS);
       } : null}
@@ -937,7 +943,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
               models={DEMO_SCENES}
               activeId={activeScene}
               onSelectModel={handleDemoSelect}
-              uploader={<SceneUploader onLoadFile={handleLoadFile} onLoadURL={handleLoadURL} isLoading={isLoading} />}
+              uploader={<SceneUploader onLoadFile={handleLoadFile} onLoadURL={handleLoadURL} isLoading={busy} />}
               panel={mobilePanel ? mobilePanels[mobilePanel] : null}
               onPanelClose={closeMobilePanel}
               searchPlaceholder="Buscar escenas…"
@@ -950,7 +956,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
               <DialogHeader>
                 <DialogTitle className="text-[color:var(--lg-foreground)] font-semibold tracking-tight">Cargar escena</DialogTitle>
               </DialogHeader>
-              <SceneUploader onLoadFile={handleLoadFile} onLoadURL={handleLoadURL} isLoading={isLoading} />
+              <SceneUploader onLoadFile={handleLoadFile} onLoadURL={handleLoadURL} isLoading={busy} />
             </DialogContent>
           </Dialog>
 
