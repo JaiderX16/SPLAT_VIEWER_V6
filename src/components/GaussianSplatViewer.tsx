@@ -75,6 +75,26 @@ interface ViewerInternalLike {
   };
   forceRenderNextFrame?: () => void;
   setOrthographicMode?: (enabled: boolean) => void;
+  isLoadingOrUnloading?: () => boolean;
+  splatSceneDownloadPromises?: Record<string, { abort: (reason?: string) => void }>;
+}
+
+/** How long a replaced scene may take to let go of the viewer before the new load is tried anyway. */
+const RELEASE_TIMEOUT_MS = 10_000;
+
+/**
+ * GaussianSplats3D refuses to add or remove a scene while one is still loading (a progressive load is on
+ * screen before it has finished). Cancel its downloads, as the viewer's own dispose() does, and wait
+ * until it is free.
+ */
+async function releasePendingLoad(viewer: GaussianSplats3D.Viewer) {
+  const internal = viewer as unknown as ViewerInternalLike;
+  if (!internal.isLoadingOrUnloading?.()) return;
+  Object.values(internal.splatSceneDownloadPromises ?? {}).forEach((download) => download.abort('Scene replaced'));
+  const deadline = performance.now() + RELEASE_TIMEOUT_MS;
+  while (internal.isLoadingOrUnloading() && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 interface RawStatsLike {
@@ -390,6 +410,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         framingRef.current = options.framing ?? null;
 
         try {
+          await releasePendingLoad(viewer);
           const loadOptions = {
             splatAlphaRemovalThreshold: options.splatAlphaRemovalThreshold ?? DEFAULT_ALPHA_THRESHOLD,
             position: options.position,
@@ -423,6 +444,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       removeSplatScene: async (index: number) => {
         const viewer = viewerRef.current;
         if (!viewer) throw new Error('El visor aún no está listo');
+        await releasePendingLoad(viewer);
         return viewer.removeSplatScene(index);
       },
       setPointCloudMode: (enabled: boolean) => {
