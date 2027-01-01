@@ -32,5 +32,5 @@
     "noUncheckedSideEffectImports": true
   },
   "include": ["src"],
-  "exclude": ["src/lib/webgpu-splat/parts.check.ts", "src/lib/webgpu-splat/worker.check.ts"]
+  "exclude": ["src/lib/cspHash.check.ts", "src/lib/webgpu-splat/parts.check.ts", "src/lib/webgpu-splat/worker.check.ts"]
 }
