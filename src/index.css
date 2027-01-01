@@ -80,9 +80,10 @@
     background: #000;
   }
 }
-/* Anything focusable that Glisse does not style still shows where the keyboard is. */
+/* Anything focusable that Glisse does not style still shows where the keyboard is. A Glisse field
+   (.lg-input) rings its whole pill, not the input inside it. */
 @layer base {
-  .msv :where(a, button, input, select, textarea, [role='button'], [tabindex]:not([tabindex='-1'])):focus-visible {
+  .msv :where(a, button, input, select, textarea, [role='button'], [tabindex]:not([tabindex='-1'])):focus-visible:not(.lg-input input) {
     outline: var(--lg-focus-outline);
     outline-offset: 2px;
   }
