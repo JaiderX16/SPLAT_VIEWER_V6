@@ -1,5 +1,4 @@
 import { forwardRef, lazy, Suspense, useImperativeHandle, useRef, useState, useCallback, useEffect } from 'react';
-import WebGPUSplatViewer from '@/components/WebGPUSplatViewer';
 import ProgressiveLoader, { type ProgressiveLoadState } from '@/components/ProgressiveLoader';
 import SceneUploader, { DEFAULT_LOAD_OPTIONS, type LoadOptions } from '@/components/SceneUploader';
 import SceneConverter from '@/components/SceneConverter';
@@ -9,7 +8,7 @@ import PerformanceBenchmarkPanel, { BenchmarkDetails, type PerformanceBenchmarkI
 import AdvancedControlsPanel from '@/components/AdvancedControlsPanel';
 import NavigationPanel from '@/components/NavigationPanel';
 import { estimateGaussianSplatVramMB, scoreBenchmark } from '@/lib/performanceBenchmark';
-import { isWebGPUAvailable } from '@/lib/webgpu-splat/SplatRenderer';
+import { isWebGPUAvailable } from '@/lib/webgpu-splat/support';
 import { useTheme } from '@/hooks/useTheme';
 import { useLiquidGlass } from '@/hooks/useLiquidGlass';
 import {
@@ -58,6 +57,8 @@ import {
 // The WebGL fallback (three.js + GaussianSplats3D, ~1 MB) is only downloaded
 // when WebGPU is unavailable or a non-.splat format is opened.
 const GaussianSplatViewer = lazy(() => import('@/components/GaussianSplatViewer'));
+// The WebGPU renderer (with vgpu) is also fetched only once the browser is known to support it.
+const WebGPUSplatViewer = lazy(() => import('@/components/WebGPUSplatViewer'));
 
 // Escena local (carpeta model/): no está en git ni en la build, así que solo sale en desarrollo.
 export const DEFAULT_SCENE_URL = 'model/scene.splat';
@@ -970,13 +971,15 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       {/* ── Main Viewer ── */}
       <main className="absolute inset-0">
         {backend === 'webgpu' && (
-          <WebGPUSplatViewer
-            key={gpuViewerKey}
-            ref={attachViewer}
-            {...viewerProps}
-            onUnsupported={handleWebGPUUnsupported}
-            onGpuFailure={handleGpuFailure}
-          />
+          <Suspense fallback={null}>
+            <WebGPUSplatViewer
+              key={gpuViewerKey}
+              ref={attachViewer}
+              {...viewerProps}
+              onUnsupported={handleWebGPUUnsupported}
+              onGpuFailure={handleGpuFailure}
+            />
+          </Suspense>
         )}
         {backend === 'webgl' && (
           <Suspense fallback={null}>

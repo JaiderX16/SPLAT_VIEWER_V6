@@ -135,16 +135,7 @@ const FRUSTUM_LAG = 2;
 /** Interior on a portrait screen: a 50° view is a tunnel, so it widens while in the mode. */
 const INTERIOR_PORTRAIT_FOV = 70;
 
-/** True when the browser exposes a usable WebGPU adapter. */
-export async function isWebGPUAvailable(): Promise<boolean> {
-  const nav = navigator as Navigator & { gpu?: GPU };
-  if (!nav.gpu) return false;
-  try {
-    return (await nav.gpu.requestAdapter()) !== null;
-  } catch {
-    return false;
-  }
-}
+export { isWebGPUAvailable } from './support';
 
 function hexToClear(hex: string): [number, number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
