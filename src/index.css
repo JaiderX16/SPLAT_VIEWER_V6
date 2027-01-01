@@ -80,6 +80,13 @@
     background: #000;
   }
 }
+/* Anything focusable that Glisse does not style still shows where the keyboard is. */
+@layer base {
+  .msv :where(a, button, input, select, textarea, [role='button'], [tabindex]:not([tabindex='-1'])):focus-visible {
+    outline: var(--lg-focus-outline);
+    outline-offset: 2px;
+  }
+}
 /* ─── Glass UI system ──────────────────────────────────────────────────────────
  * Minimal dark glassmorphism with concentric radii: every nested surface uses
  *   inner radius = outer radius − padding between them
@@ -109,6 +116,9 @@
     --ui-pressed: var(--lg-selection);
     --ui-divider: var(--lg-separator);
     --ui-focus: var(--lg-fill);
+    /* Keyboard focus as a ring in the ink colour (Glisse only brightens by default): it keeps
+       3:1 against the glass in both themes, which the blue fill does not on the light grey. */
+    --lg-focus-outline: 2px solid var(--lg-foreground);
     --ui-danger-hover-bg: color-mix(in srgb, var(--lg-destructive) 10%, transparent);
     --ui-danger-hover-text: var(--lg-destructive);
   }
@@ -170,7 +180,7 @@
   }
   .pill-btn:focus-visible,
   .pill:focus-visible {
-    outline: 2px solid var(--ui-focus);
+    outline: var(--lg-focus-outline);
     outline-offset: 2px;
   }
   .pill-btn[aria-pressed='true'] {
