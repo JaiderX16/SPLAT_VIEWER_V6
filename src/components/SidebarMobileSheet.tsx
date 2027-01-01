@@ -232,7 +232,7 @@ const SearchBar = ({
       ) : (
         <div
           role="button"
-          aria-label="Abrir búsqueda"
+          aria-label="Buscar escenas"
           tabIndex={0}
           onClick={handleContainerClick}
           onKeyDown={(e) => {
@@ -297,7 +297,7 @@ const ModelItem = ({ model, index, isActive, onSelect }: ModelItemProps) => {
     >
       <div
         className={`
-          w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold
+          w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold tabular-nums
           ${isActive ? 'bg-[color:var(--lg-within-active)] text-[color:var(--lg-foreground)]' : 'bg-[color:var(--lg-within)] text-[color:var(--lg-muted)]'}
         `}
       >
@@ -309,7 +309,7 @@ const ModelItem = ({ model, index, isActive, onSelect }: ModelItemProps) => {
         >
           {model.name}
         </div>
-        <div className="text-[10px] text-[color:var(--lg-muted)] font-medium uppercase tracking-wider mt-0.5">
+        <div className="text-xs text-[color:var(--lg-muted)] font-medium uppercase tracking-wide mt-0.5">
           Splat
         </div>
       </div>

@@ -88,13 +88,13 @@ export default function Sidebar({
                           className="!rounded-[22px]"
                           onClick={() => onSelectModel(model.name)}
                         >
-                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[color:var(--lg-within)] text-[10px] font-semibold tabular-nums text-[color:var(--lg-muted)]">
+                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[color:var(--lg-within)] text-xs font-semibold tabular-nums text-[color:var(--lg-muted)]">
                             {String(index + 1).padStart(2, '0')}
                           </span>
                           <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
                             <span className="min-w-0">
                               <span className="block truncate text-[13px] font-medium">{model.name}</span>
-                              <span className="mt-0.5 block text-[10px] font-medium uppercase tracking-wider text-[color:var(--lg-muted)]">
+                              <span className="mt-0.5 block text-xs font-medium uppercase tracking-wide text-[color:var(--lg-muted)]">
                                 Splat
                               </span>
                             </span>

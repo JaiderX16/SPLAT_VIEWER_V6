@@ -347,14 +347,36 @@
   background-color: var(--lg-surface);
 }
 
-/* On a short screen (most Android phones, with the address bar) the tools shrink so that the whole column fits: at
-   most 13 buttons, and 121 px of gaps, lines, padding and margins. */
+/* On a short screen (most Android phones, with the address bar) the column is packed tighter: at most 13 buttons,
+   and 121 px of gaps, lines, padding and margins. */
 @media (max-height: 760px) {
-  .msv .lg-splat-viewer-toolbar {
-    --lg-splat-viewer-toolbar-control-size: clamp(33px, (100dvh - 121px) / 13, 44px);
-  }
   .msv .lg-splat-viewer-toolbar-separator {
     margin: 1px 0;
+  }
+}
+/* Shorter still (iPhone SE, 8), 13 buttons of 44 px do not fit in one column: they go in two, at full size, rather
+   than shrink below a fingertip. */
+@media (min-height: 551px) and (max-height: 692px) {
+  .msv .lg-splat-viewer-toolbar:has(> .lg-splat-viewer-toolbar-panel[data-open]) {
+    align-items: flex-end; /* the toggle stays where it was */
+  }
+  .msv .lg-splat-viewer-toolbar-panel[data-open] {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    gap: 4px;
+  }
+  .msv .lg-splat-viewer-toolbar-panel[data-open] > .lg-splat-viewer-toolbar-section {
+    display: contents;
+  }
+  .msv .lg-splat-viewer-toolbar-panel[data-open] .lg-splat-viewer-toolbar-separator {
+    display: none;
+  }
+  /* What stands beside the tools makes room for the wider bar. */
+  .msv:has(.lg-splat-viewer-toolbar-panel[data-open]) .beside-tools {
+    right: 7.5rem;
+    left: auto;
+    translate: none;
+    transform: none;
   }
 }
 /* There the column reaches down to the search pill, which steps aside while the tools are open. */

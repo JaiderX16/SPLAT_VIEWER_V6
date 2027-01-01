@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { SplatRenderer } from '@/lib/webgpu-splat/SplatRenderer';
 import { createMountSignal } from '@/lib/mountSignal';
+import { prefersReducedMotion } from '@/lib/motion';
 import {
   CAMERA,
   DEFAULT_ALPHA_THRESHOLD,
@@ -156,11 +157,17 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
             // Interior con encuadre: sin vuelo ni giro, ya desde donde se quedará la cámara.
             onFirstSplats: () => {
               const f = framingRef.current;
+              // Sin encuadre, `pose.position` es la posición inicial: la entrada se posa a `pose.distance` en esa dirección.
+              const d = pose.position.map((v, i) => v - pose.target[i]);
+              const k = pose.distance / (Math.hypot(d[0], d[1], d[2]) || 1);
+              const end: [number, number, number] = [pose.target[0] + d[0] * k, pose.target[1] + d[1] * k, pose.target[2] + d[2] * k];
+              if (prefersReducedMotion()) {
+                // Menos movimiento: directamente en el encuadre final, sin vuelo ni giro.
+                renderer.controls.autoRotate = false;
+                renderer.controls.setPose(end, pose.target);
+                return;
+              }
               if (!f?.eye) {
-                // Sin encuadre, `pose.position` es la posición inicial: la entrada se posa a `pose.distance` en esa dirección.
-                const d = pose.position.map((v, i) => v - pose.target[i]);
-                const k = pose.distance / (Math.hypot(d[0], d[1], d[2]) || 1);
-                const end: [number, number, number] = [pose.target[0] + d[0] * k, pose.target[1] + d[1] * k, pose.target[2] + d[2] * k];
                 renderer.playFramedIntro(end, pose.target, pose.distance * INTRO.ORBIT_START, INTRO.ORBIT_MS, Math.max(0, f?.speed ?? INTRO.SPEED_SLOW));
                 return;
               }

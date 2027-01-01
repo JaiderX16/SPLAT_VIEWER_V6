@@ -50,7 +50,7 @@ export const isMobile = (page: Page) => (page.viewportSize()?.width ?? 1280) < 7
 
 /** Muestra la lista de escenas: en escritorio ya está en la barra lateral; en móvil se abre la hoja. */
 export async function openSceneList(page: Page) {
-  if (isMobile(page)) await page.getByRole('button', { name: 'Abrir búsqueda' }).click();
+  if (isMobile(page)) await page.getByRole('button', { name: 'Buscar escenas', exact: true }).click();
   await expect(page.getByText('Taza', { exact: true })).toBeVisible();
 }
 

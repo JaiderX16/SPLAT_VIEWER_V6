@@ -53,7 +53,7 @@ test('una escena que ya no existe (404) lo dice', async ({ page, sceneResponse }
 
 test('carga un archivo .splat local', async ({ page }) => {
   if (isMobile(page)) {
-    await page.getByRole('button', { name: 'Abrir búsqueda' }).click();
+    await page.getByRole('button', { name: 'Buscar escenas', exact: true }).click();
   }
   await page.getByRole('button', { name: 'Cargar escena' }).click();
   await page.locator('input[type=file]').first().setInputFiles({ name: 'prueba.splat', mimeType: 'application/octet-stream', buffer: syntheticSplat() });
@@ -79,16 +79,24 @@ test('el foco del teclado se ve', async ({ page }) => {
   expect(outline.width).toBeGreaterThanOrEqual(2);
 });
 
-test('los botones táctiles miden al menos 44×44 px', async ({ page }) => {
-  test.skip(!isMobile(page), 'solo en móvil');
-  const open = page.getByRole('button', { name: 'Mostrar herramientas' });
-  if (await open.isVisible()) await open.click();
-  const small = await page.evaluate(() => [...document.querySelectorAll('button, [role=button]')]
-    .map((el) => ({ label: el.getAttribute('aria-label') || el.textContent?.trim(), box: el.getBoundingClientRect() }))
-    .filter(({ box }) => box.width > 0 && box.height > 0 && (box.width < 44 || box.height < 44))
-    .map(({ label, box }) => `${label} ${Math.round(box.width)}×${Math.round(box.height)}`));
-  expect(small).toEqual([]);
-});
+for (const size of [null, { width: 320, height: 568 }, { width: 375, height: 667 }, { width: 568, height: 320 }]) {
+  const name = size ? `${size.width}×${size.height}` : 'el tamaño del móvil';
+  test(`los botones táctiles miden al menos 44×44 px (${name})`, async ({ page }) => {
+    test.skip(!isMobile(page), 'solo en móvil');
+    if (size) {
+      await page.setViewportSize(size);
+      await page.reload();
+    }
+    const open = page.getByRole('button', { name: 'Mostrar herramientas' });
+    if (await open.isVisible()) await open.click();
+    await page.waitForTimeout(500); // el panel termina de abrirse
+    const small = await page.evaluate(() => [...document.querySelectorAll('button, [role=button]')]
+      .map((el) => ({ label: el.getAttribute('aria-label') || el.textContent?.trim(), box: el.getBoundingClientRect() }))
+      .filter(({ box }) => box.width > 0 && box.height > 0 && (box.width < 44 || box.height < 44))
+      .map(({ label, box }) => `${label} ${Math.round(box.width)}×${Math.round(box.height)}`));
+    expect(small).toEqual([]);
+  });
+}
 
 test('cambiar de escena a mitad de una descarga no muestra errores', async ({ page }) => {
   // Torre tarda en llegar: se elige Taza mientras tanto.
@@ -111,4 +119,27 @@ test('con WebGPU la escena se ve, aunque la GPU falle y haya que pasar a WebGL @
   await expectSceneLoaded(page);
   await page.waitForTimeout(3000); // un fallo de la GPU llega con los primeros fotogramas
   await expectSceneLoaded(page);
+});
+
+test.describe('movimiento', () => {
+  const sceneStill = async (page: import('@playwright/test').Page) => {
+    await chooseScene(page, 'Taza');
+    await expectSceneLoaded(page);
+    await page.waitForTimeout(6000); // pasada la entrada de la cámara
+    // Solo la escena: los paneles de cristal (el contador de FPS cambia) quedan tapados.
+    const shot = () => page.screenshot({ mask: [page.locator('.lg-glass')], animations: 'disabled' });
+    const before = await shot();
+    await page.waitForTimeout(1500);
+    return before.equals(await shot());
+  };
+
+  test('sin preferencia, la cámara gira sola', async ({ page }) => {
+    expect(await sceneStill(page)).toBe(false);
+  });
+
+  test('con movimiento reducido, la cámara se queda quieta', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.reload();
+    expect(await sceneStill(page)).toBe(true);
+  });
 });

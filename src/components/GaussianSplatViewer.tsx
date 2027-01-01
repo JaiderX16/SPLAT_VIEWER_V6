@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import { EditorOverlay, type OverlayViewerHost } from '@/lib/editorOverlay';
 import { createMountSignal } from '@/lib/mountSignal';
+import { prefersReducedMotion } from '@/lib/motion';
 import {
   CAMERA,
   DEFAULT_ALPHA_THRESHOLD,
@@ -257,7 +258,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         internalControls.maxPolarAngle = CAMERA.MAX_POLAR_ANGLE;
         internalControls.minDistance = CAMERA.MIN_DISTANCE;
         internalControls.maxDistance = CAMERA.MAX_DISTANCE;
-        internalControls.autoRotate = true;
+        internalControls.autoRotate = !prefersReducedMotion();
         internalControls.autoRotateSpeed = ROTATION.SPEED_INTRO;
         // Stop the auto-orbit (and cancel the entrance) the moment the user
         // grabs the scene, so it never fights the user's input.
@@ -345,8 +346,10 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       const viewDir = new THREE.Vector3(...pose.position).sub(controls.target).normalize();
       camera.position.copy(controls.target).addScaledVector(viewDir, pose.startDistance);
       camera.lookAt(controls.target);
-      if (framingRef.current?.eye) {
-        // Interior: sin vuelo ni giro, ya desde donde se quedará la cámara.
+      if (framingRef.current?.eye || prefersReducedMotion()) {
+        // Interior, o el sistema pide menos movimiento: sin vuelo ni giro, ya desde donde se quedará la cámara.
+        if (!framingRef.current?.eye) camera.position.copy(controls.target).addScaledVector(viewDir, pose.distance);
+        camera.lookAt(controls.target);
         controls.autoRotate = false;
         controls.update();
         return;
