@@ -7,6 +7,7 @@ import React, {
   useLayoutEffect,
 } from 'react';
 import { Search, ArrowLeft, X, Upload } from 'lucide-react';
+import { matchesSceneSearch } from '@/lib/sceneSearch';
 import { Button, Glass, SearchField } from 'glisse';
 import { type SceneModelItem } from './Sidebar';
 
@@ -414,7 +415,7 @@ const SidebarMobileSheet = ({
   const filteredModels = useMemo(
     () =>
       q
-        ? models.filter((m) => m.name.toLowerCase().includes(q))
+        ? models.filter((m) => matchesSceneSearch(m.name, q))
         : models,
     [models, q]
   );
@@ -557,8 +558,8 @@ const SidebarMobileSheet = ({
           <>
             {/* Header */}
             <div className="mb-3 px-1">
-              <span className="text-[10px] font-bold tracking-[0.15em] uppercase text-[color:var(--lg-muted)]">
-                Biblioteca de escenas
+              <span className="text-xs font-medium text-[color:var(--lg-muted)]">
+                Escenas
               </span>
             </div>
 
@@ -590,7 +591,7 @@ const SidebarMobileSheet = ({
                   }}
                   size="lg"
                   icon={<Upload className="w-4 h-4" />}
-                  className="w-full !h-11 rounded-full text-xs font-semibold tracking-wider uppercase text-[color:var(--lg-muted)] hover:text-[color:var(--lg-foreground)]"
+                  className="w-full !h-11 justify-center"
                 >
                   Cargar escena
                 </Button>

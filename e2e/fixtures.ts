@@ -60,7 +60,7 @@ export async function chooseScene(page: Page, name: string) {
 }
 
 /** La píldora de rendimiento muestra los splats activos ("20K") cuando hay escena en pantalla. */
-export const splatCounter = (page: Page) => page.getByRole('img', { name: /^\d+(\.\d+)?K active splats$/ });
+export const splatCounter = (page: Page) => page.getByRole('img', { name: /^\d+(\.\d+)?K splats activos$/ });
 export async function expectSceneLoaded(page: Page) {
   await expect(splatCounter(page)).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);

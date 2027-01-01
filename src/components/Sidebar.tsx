@@ -1,6 +1,7 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Button, ScrollArea, SearchField, Sidebar as GlisseSidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger } from 'glisse';
 import { Upload } from 'lucide-react';
+import { matchesSceneSearch } from '@/lib/sceneSearch';
 import { type LoadOptions } from '@/components/SceneUploader';
 
 export interface SceneModelItem {
@@ -42,7 +43,7 @@ export default function Sidebar({
     () =>
       models
         .map((model, index) => ({ model, index }))
-        .filter(({ model }) => !query || model.name.toLowerCase().includes(query)),
+        .filter(({ model }) => matchesSceneSearch(model.name, query)),
     [models, query],
   );
 
@@ -109,7 +110,7 @@ export default function Sidebar({
                 </SidebarMenu>
                 {query && filteredModels.length === 0 && (
                   <p className="px-3 py-6 text-center text-sm text-[color:var(--lg-muted)]">
-                    No se encontraron escenas
+                    Ninguna escena coincide
                   </p>
                 )}
               </SidebarGroupContent>

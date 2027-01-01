@@ -17,6 +17,8 @@ export interface SplatPerformanceBadgeProps extends Omit<HTMLAttributes<HTMLDivE
   label?: string;
   /** Names the button that shows the details. */
   expandLabel?: string;
+  /** What the splat count is called when read out, after the number ("12K active splats"). */
+  splatsLabel?: string;
 }
 
 function compact(value: number): string {
@@ -42,6 +44,7 @@ export const SplatPerformanceBadge: ForwardRefExoticComponent<SplatPerformanceBa
   onExpand,
   label = "Rendering performance",
   expandLabel = "Show performance details",
+  splatsLabel = "active splats",
   className,
   ...props
 }, ref) {
@@ -51,12 +54,12 @@ export const SplatPerformanceBadge: ForwardRefExoticComponent<SplatPerformanceBa
       : 0;
   const displaySplats = splats !== null && Number.isFinite(splats) ? compact(Math.max(0, splats)) : "—";
   const displayFps = fps !== null && Number.isFinite(fps) ? String(Math.round(fps)) : "—";
-  const accessibleLabel = `${label}: ${displaySplats} active splats, ${displayFps} FPS`;
+  const accessibleLabel = `${label}: ${displaySplats} ${splatsLabel}, ${displayFps} FPS`;
   const circumference = 2 * Math.PI * 20.5;
 
   return (
     <Glass ref={ref} className={cx("lg-splat-performance", className)} role="group" aria-label={accessibleLabel} {...props}>
-      <span className="lg-splat-performance-ring" role="img" aria-label={`${displaySplats} active splats`}>
+      <span className="lg-splat-performance-ring" role="img" aria-label={`${displaySplats} ${splatsLabel}`}>
         <svg viewBox="0 0 44 44" aria-hidden="true">
           <circle className="lg-splat-performance-track" cx="22" cy="22" r="20.5" />
           {share > 0 && (

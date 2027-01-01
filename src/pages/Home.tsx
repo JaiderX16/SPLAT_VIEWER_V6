@@ -64,19 +64,19 @@ const WebGPUSplatViewer = lazy(() => import('@/components/WebGPUSplatViewer'));
 export const DEFAULT_SCENE_URL = 'model/scene.splat';
 
 const DEMO_SCENES: Array<{ name: string; url: string; format: LoadOptions['format'] }> = [
-  ...(import.meta.env.DEV ? [{ name: 'Scene', url: DEFAULT_SCENE_URL, format: 'splat' as const }] : []),
+  ...(import.meta.env.DEV ? [{ name: 'Escena local', url: DEFAULT_SCENE_URL, format: 'splat' as const }] : []),
   {
-    name: 'APATA FUENTE',
+    name: 'Fuente de Apata',
     url: 'https://huggingface.co/datasets/JaiderX16/MemorIA/resolve/main/APATA-FUENTEt.splat',
     format: 'splat',
   },
   {
-    name: 'APATA FUENTE HD',
+    name: 'Fuente de Apata HD',
     url: 'https://huggingface.co/datasets/JaiderX16/MemorIA/resolve/main/APATA-FUENTE.splat',
     format: 'splat',
   },
   {
-    name: 'Constitucion',
+    name: 'Constitución',
     url: 'https://huggingface.co/datasets/JaiderX16/MemorIA/resolve/main/Constitucion.splat',
     format: 'splat',
   },
@@ -101,22 +101,22 @@ const DEMO_SCENES: Array<{ name: string; url: string; format: LoadOptions['forma
     format: 'splat',
   },
   {
-    name: 'Nike Shoe',
+    name: 'Zapatilla Nike',
     url: 'https://huggingface.co/cakewalk/splat-data/resolve/main/nike.splat',
     format: 'splat',
   },
   {
-    name: 'Train',
+    name: 'Tren',
     url: 'https://huggingface.co/cakewalk/splat-data/resolve/main/train.splat',
     format: 'splat',
   },
   {
-    name: 'Plush Toy',
+    name: 'Peluche',
     url: 'https://huggingface.co/cakewalk/splat-data/resolve/main/plush.splat',
     format: 'splat',
   },
   {
-    name: 'parque-constitucion',
+    name: 'Parque Constitución',
     url: 'https://huggingface.co/datasets/JaiderX16/MemorIA/resolve/main/constitucion.splat',
     format: 'splat',
   },
@@ -906,7 +906,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
     ...(hasScene
       ? [[{
           id: 'remove-scene',
-          label: 'Eliminar escena',
+          label: 'Quitar escena',
           icon: <Trash2 />,
           destructive: true,
           onSelect: () => { void handleRemoveScene(); },

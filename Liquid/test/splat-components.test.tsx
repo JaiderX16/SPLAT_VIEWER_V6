@@ -93,3 +93,10 @@ test("shows the compact active-splat count and keeps unknown readings explicit",
   rerender(<SplatPerformanceBadge splats={null} fps={null} />);
   expect(screen.getByRole("group", { name: "Rendering performance: — active splats, — FPS" })).toBeTruthy();
 });
+
+test("reads the splat count with the page's own words", () => {
+  render(<SplatPerformanceBadge splats={92_000} fps={60} label="Rendimiento" splatsLabel="splats activos" />);
+
+  expect(screen.getByRole("group", { name: "Rendimiento: 92K splats activos, 60 FPS" })).toBeTruthy();
+  expect(screen.getByRole("img", { name: "92K splats activos" })).toBeTruthy();
+});

@@ -32,8 +32,7 @@ test('la búsqueda filtra y avisa cuando no hay resultados', async ({ page }) =>
   await expect(page.getByText('Taza', { exact: true })).toBeVisible();
   await expect(page.getByText('Torre', { exact: true })).toHaveCount(0);
   await search.fill('no-existe-esta-escena');
-  // El escritorio y el móvil usan frases distintas (pendiente unificarlas).
-  await expect(page.getByText(/No se encontraron escenas|Ninguna escena coincide/)).toBeVisible();
+  await expect(page.getByText('Ninguna escena coincide')).toBeVisible();
 });
 
 test('sin conexión muestra el error y Reintentar carga la escena', async ({ page, sceneResponse }) => {

@@ -125,6 +125,7 @@ export default function PerformanceBenchmarkPanel({ info, visible, onExpand }: P
         fps={info?.fps ?? null}
         label="Rendimiento"
         expandLabel="Ver benchmark completo"
+        splatsLabel="splats activos"
         onExpand={() => (onExpand ? onExpand() : setExpanded(true))}
         className="beside-tools absolute left-1/2 top-4 z-[240] -translate-x-1/2 md:top-6 md:right-[6.5rem] md:left-auto md:translate-x-0"
       />

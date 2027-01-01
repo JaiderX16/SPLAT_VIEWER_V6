@@ -482,6 +482,7 @@ A capsule of glass that says how many splats are drawn and how fast. Slug: `spla
 | `totalSplats` | `number` | `0` | Fills the ring. |
 | `onExpand` | `() => void` | | Adds a button that shows the details. |
 | `label` / `expandLabel` | `string` | in English | |
+| `splatsLabel` | `string` | `"active splats"` | Read out after the splat count. |
 
 ## SplatViewerToolbar
 

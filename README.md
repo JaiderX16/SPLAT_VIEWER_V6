@@ -160,7 +160,7 @@ Splats fainter than alpha 8 (the viewer's own threshold) are left out; pass anot
 
 ## Demo scenes
 
-APATA FUENTE (and HD), Constitucion, Huamanmarca, Lago Azul, Taza, Torre, parque-constitucion, and Oficina (HuggingFace, JaiderX16); Nike Shoe, Train, and Plush Toy (HuggingFace, cakewalk).
+Fuente de Apata (and HD), Constitución, Huamanmarca, Lago Azul, Taza, Torre, Parque Constitución, and Oficina (HuggingFace, JaiderX16); Zapatilla Nike, Tren, and Peluche (Nike Shoe, Train and Plush Toy, HuggingFace, cakewalk).
 
 ## Credits
 
