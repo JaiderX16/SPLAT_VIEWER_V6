@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { SplatRenderer } from '@/lib/webgpu-splat/SplatRenderer';
+import { createMountSignal } from '@/lib/mountSignal';
 import {
   CAMERA,
   DEFAULT_ALPHA_THRESHOLD,
@@ -33,7 +34,8 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
   ({ className = '', onProgress, onLoadStart, onLoadComplete, onError, onUnsupported, onGpuFailure, onMotion, background = '#000000', theme = 'dark' }, ref) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const rendererRef = useRef<SplatRenderer | null>(null);
-    const readyRef = useRef<Promise<SplatRenderer> | null>(null);
+    // The renderer being created; calls that arrive before the mount effect (the handle can be attached first) wait for it.
+    const [readyPromise] = useState(() => createMountSignal<Promise<SplatRenderer>>(10_000, 'El visor aún no está listo'));
     const hasSceneRef = useRef(false);
     /** Encuadre de la escena cargada: la entrada y «restablecer cámara» vuelven a él. */
     const framingRef = useRef<CameraFraming | null>(null);
@@ -98,16 +100,16 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
         callbacks.current.onUnsupported?.(error instanceof Error ? error : new Error(String(error)));
       });
       canvasesOcupados.set(canvas, ready.then(() => undefined, () => undefined));
-      readyRef.current = ready;
+      readyPromise.set(ready);
 
       return () => {
         disposed = true;
-        readyRef.current = null;
+        readyPromise.set(null);
         rendererRef.current?.dispose();
         rendererRef.current = null;
         hasSceneRef.current = false;
       };
-    }, []);
+    }, [readyPromise]);
 
     useEffect(() => {
       lookRef.current = { background, theme };
@@ -132,9 +134,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
       getHideUnseen: () => rendererRef.current?.getHideUnseen() ?? true,
       getLodQuality: () => rendererRef.current?.getLodQuality() ?? 'balanced',
       addSplatScene: async (path: string, options: SceneLoadOptions = {}) => {
-        const ready = readyRef.current;
-        if (!ready) throw new Error('El visor aún no está listo');
-        const renderer = await ready;
+        const renderer = await readyPromise.get();
         const format = resolveFormat(options.format, path);
         if (format === 'ply' || format === 'ksplat') {
           throw new Error(`El renderizador WebGPU solo admite .splat, .spz y .lods (recibido: .${format})`);
@@ -259,7 +259,7 @@ const WebGPUSplatViewer = forwardRef<SplatViewerHandle, WebGPUSplatViewerProps>(
       },
       standAt: (eye, target) => rendererRef.current?.standAt(eye, target),
       setSpinSpeed: (rpm) => rendererRef.current?.setSpinSpeed(rpm),
-    }), []);
+    }), [readyPromise]);
 
     return (
       <div className={`relative w-full h-full overflow-hidden ${className}`} style={{ background }}>

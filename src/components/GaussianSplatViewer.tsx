@@ -1,7 +1,8 @@
-import { useRef, useEffect, forwardRef, useImperativeHandle } from 'react';
+import { useRef, useEffect, useState, forwardRef, useImperativeHandle } from 'react';
 import * as THREE from 'three';
 import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import { EditorOverlay, type OverlayViewerHost } from '@/lib/editorOverlay';
+import { createMountSignal } from '@/lib/mountSignal';
 import {
   CAMERA,
   DEFAULT_ALPHA_THRESHOLD,
@@ -78,6 +79,9 @@ interface ViewerInternalLike {
   isLoadingOrUnloading?: () => boolean;
   splatSceneDownloadPromises?: Record<string, { abort: (reason?: string) => void }>;
 }
+
+/** How long a call may wait for the viewer to be created: the app can get the handle before the mount effect runs. */
+const MOUNT_TIMEOUT_MS = 10_000;
 
 /** How long a replaced scene may take to let go of the viewer before the new load is tried anyway. */
 const RELEASE_TIMEOUT_MS = 10_000;
@@ -175,6 +179,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
   }, ref) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const viewerRef = useRef<GaussianSplats3D.Viewer | null>(null);
+    const [mounted] = useState(() => createMountSignal<GaussianSplats3D.Viewer>(MOUNT_TIMEOUT_MS, 'El visor aún no está listo'));
     const editorOverlayRef = useRef<EditorOverlay | null>(null);
     const gridHelperRef = useRef<THREE.GridHelper | null>(null);
     const axesHelperRef = useRef<THREE.AxesHelper | null>(null);
@@ -236,6 +241,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       });
 
       viewerRef.current = viewer;
+      mounted.set(viewer);
       const xrRenderer = (viewer as unknown as ViewerInternalLike).renderer;
       const onVRSessionStart = () => onVRSessionChangeRef.current?.(true);
       const onVRSessionEnd = () => onVRSessionChangeRef.current?.(false);
@@ -308,9 +314,10 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
         // that React already unmounted (StrictMode double-invoke).
         viewer.dispose().catch(() => {});
         viewerRef.current = null;
+        mounted.set(null);
         isRunningRef.current = false;
       };
-    }, []);
+    }, [mounted]);
 
     // Declared after the creation effect so it runs once the viewer exists.
     useEffect(() => {
@@ -402,8 +409,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       setLodQuality: () => {},
       getLodQuality: () => 'high' as const,
       addSplatScene: async (path: string, options: SceneLoadOptions = {}) => {
-        const viewer = viewerRef.current;
-        if (!viewer) throw new Error('El visor aún no está listo');
+        const viewer = await mounted.get();
         if (options.format === 'lods') throw new Error('Las escenas por partes (.lods) necesitan un navegador con WebGPU');
 
         onLoadStartRef.current?.();
@@ -442,8 +448,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       },
       getStats: () => (viewerRef.current ? readStats(viewerRef.current) : null),
       removeSplatScene: async (index: number) => {
-        const viewer = viewerRef.current;
-        if (!viewer) throw new Error('El visor aún no está listo');
+        const viewer = await mounted.get();
         await releasePendingLoad(viewer);
         return viewer.removeSplatScene(index);
       },
@@ -563,7 +568,7 @@ const GaussianSplatViewer = forwardRef<SplatViewerHandle, GaussianSplatViewerPro
       setEditorViewVisible: (visible: boolean) => {
         editorOverlayRef.current?.setVisible(visible);
       },
-    }), []);
+    }), [mounted]);
 
     return (
       <div
