@@ -39,21 +39,28 @@ class AbortablePromise {
         this.id = AbortablePromise.idGen++;
     }
 
-    then(onResolve) {
+    // Patched: honors onReject, so `await` on an AbortablePromise rejects instead of hanging
+    // (the original dropped it and left the rejection unhandled), and a rejected inner promise propagates.
+    then(onResolve, onReject) {
         return new AbortablePromise((resolve, reject) => {
             this.promise = this.promise
             .then((...args) => {
-                const onResolveResult = onResolve(...args);
+                const onResolveResult = onResolve ? onResolve(...args) : args[0];
                 if (onResolveResult instanceof Promise || onResolveResult instanceof AbortablePromise) {
                     onResolveResult.then((...args2) => {
                         resolve(...args2);
-                    });
+                    }, reject);
                 } else {
                     resolve(onResolveResult);
                 }
             })
             .catch((error) => {
-                reject(error);
+                if (!onReject) return reject(error);
+                try {
+                    resolve(onReject(error));
+                } catch (handlerError) {
+                    reject(handlerError);
+                }
             });
         }, this.abortHandler);
     }
@@ -77,6 +84,8 @@ class AbortedPromiseError extends Error {
 
     constructor(msg) {
         super(msg);
+        // Patched: the same name as a DOMException abort, so callers can tell a cancel from a failure.
+        this.name = 'AbortError';
     }
 
 }
@@ -205,7 +214,8 @@ const fetchWithProgress = function(path, onProgress, saveChunks = true, headers)
             }
         })
         .catch((error) => {
-            reject(new AbortedPromiseError(error));
+            // Patched: only a cancel is an AbortedPromiseError; a network failure keeps its own error.
+            reject(aborted ? new AbortedPromiseError(error) : error);
         });
     }, abortHandler);
 
@@ -13547,7 +13557,8 @@ class Viewer {
         if (error instanceof DirectLoadError) {
             return new Error('File type or server does not support progressive loading.');
         }
-        return defaultMessage ? new Error(defaultMessage) : error;
+        // Patched: keep the original failure as the cause, so the app can say what went wrong.
+        return defaultMessage ? new Error(defaultMessage, { cause: error }) : error;
     }
 
     disposeSortWorker() {

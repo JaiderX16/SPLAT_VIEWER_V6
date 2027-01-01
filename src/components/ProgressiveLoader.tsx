@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertCircle, Check } from 'lucide-react';
+import { AlertCircle, Check, RotateCw } from 'lucide-react';
+import { Button } from 'glisse';
 import ProgressRing from '@/components/ProgressRing';
 
 export interface ProgressiveLoadState {
@@ -15,12 +16,14 @@ interface ProgressiveLoaderProps {
   state: ProgressiveLoadState;
   /** Small progress ring in the corner (embedded viewers); hidden once loaded. */
   compact?: boolean;
+  /** Shown as a "Reintentar" button next to an error. */
+  onRetry?: () => void;
 }
 
 const RING_R = 11;
 const RING_C = 2 * Math.PI * RING_R;
 
-const ProgressiveLoader: React.FC<ProgressiveLoaderProps> = ({ state, compact = false }) => {
+const ProgressiveLoader: React.FC<ProgressiveLoaderProps> = ({ state, compact = false, onRetry }) => {
   if (state.status === 'idle') return null;
 
   const isError = state.status === 'error';
@@ -57,10 +60,15 @@ const ProgressiveLoader: React.FC<ProgressiveLoaderProps> = ({ state, compact = 
   // An error needs its words: a toast above the bottom controls.
   if (isError) {
     return (
-      <div className="absolute inset-x-0 bottom-44 md:bottom-24 z-50 flex items-center justify-center pointer-events-none" role="status" aria-live="polite">
-        <div className="glass relative isolate flex items-center gap-3 h-12 pl-4 pr-5 rounded-full pointer-events-auto max-w-[90vw]">
-          <AlertCircle className="w-4 h-4 text-[color:var(--lg-destructive)] shrink-0" />
-          <span className="text-sm font-medium truncate text-[color:var(--lg-destructive)]">{state.message}</span>
+      <div className="absolute inset-x-0 bottom-44 md:bottom-24 z-50 flex items-center justify-center px-4 pointer-events-none" role="alert">
+        <div className={`glass relative isolate flex items-center gap-3 min-h-12 py-2 pl-4 rounded-3xl pointer-events-auto max-w-full md:max-w-[560px] ${onRetry ? 'pr-2' : 'pr-5'}`}>
+          <AlertCircle className="w-4 h-4 text-[color:var(--lg-destructive)] shrink-0" aria-hidden />
+          <span className="text-sm font-medium text-[color:var(--lg-destructive)]">{state.message}</span>
+          {onRetry && (
+            <Button icon={<RotateCw className="h-4 w-4" />} className="!h-11 shrink-0" onClick={onRetry}>
+              Reintentar
+            </Button>
+          )}
         </div>
       </div>
     );

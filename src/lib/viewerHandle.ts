@@ -252,7 +252,29 @@ export const VIEW_DIRECTIONS: Record<Exclude<CameraView, 'reset'>, [number, numb
 };
 
 export function isAbortError(error: unknown) {
-  return error instanceof DOMException && error.name === 'AbortError';
+  // DOMException from fetch, or GaussianSplats3D's AbortedPromiseError (patched to the same name).
+  return (error instanceof DOMException || error instanceof Error) && error.name === 'AbortError';
+}
+
+/** A load error in words the user can act on: network and HTTP failures get their own message. */
+export function describeLoadError(error: Error): string {
+  // GaussianSplats3D wraps the failure in a generic error; the original is its cause.
+  let root: unknown = error;
+  while (root instanceof Error && root.cause instanceof Error) root = root.cause;
+  const message = root instanceof Error ? root.message : error.message || '';
+  // Chrome: "Failed to fetch"; Firefox: "NetworkError…"; Safari: "Load failed".
+  if (/failed to fetch|networkerror|load failed/i.test(message)) {
+    return 'No se pudo descargar la escena. Revisa tu conexión y vuelve a intentarlo.';
+  }
+  const status = /HTTP (\d{3})|Fetch failed: (\d{3})/.exec(message);
+  if (status) {
+    const code = Number(status[1] ?? status[2]);
+    return code === 404
+      ? 'La escena ya no está en esa dirección (error 404).'
+      : `El servidor no entregó la escena (error ${code}). Vuelve a intentarlo en unos minutos.`;
+  }
+  // Our own errors are already in Spanish; GaussianSplats3D's ("Viewer::…") are not.
+  return message && !message.startsWith('Viewer::') ? message : 'No se pudo cargar la escena.';
 }
 
 /** Resolves 'auto' from the URL / file name. */

@@ -13,6 +13,7 @@ import { isWebGPUAvailable } from '@/lib/webgpu-splat/SplatRenderer';
 import { useTheme } from '@/hooks/useTheme';
 import { useLiquidGlass } from '@/hooks/useLiquidGlass';
 import {
+  describeLoadError,
   resolveFormat,
   type CameraView,
   type NavigationSettings,
@@ -534,7 +535,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
       percent: 0,
       percentLabel: '0%',
       status: 'error',
-      message: error.message || 'No se pudo cargar la escena',
+      message: describeLoadError(error),
     });
   }, []);
 
@@ -988,7 +989,7 @@ const Home = forwardRef<SplatViewerRef, SplatViewerProps>(function Home({ showUI
           </Suspense>
         )}
 
-        <ProgressiveLoader state={progressiveState} compact={!showUI} />
+        <ProgressiveLoader state={progressiveState} compact={!showUI} onRetry={reopenScene} />
         {showUI && (
           <>
             <InfoPanel info={sceneInfo} visible={infoVisible} onToggle={() => setInfoVisible((v) => !v)} />
