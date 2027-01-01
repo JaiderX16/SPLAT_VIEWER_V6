@@ -98,7 +98,7 @@ export default function SceneConverter({ state, onConvert, onReset, onView }: Sc
         <p className="text-[color:var(--lg-muted)] text-sm">o pulsa para elegirlo</p>
       </div>
       {state.status === 'error' && (
-        <p role="alert" className="flex items-start gap-2 text-sm text-[color:var(--lg-destructive)]">
+        <p role="alert" className="flex items-start gap-2 text-sm text-[color:var(--ui-danger-text)]">
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
           <span className="min-w-0 break-words">{state.name}: {state.message}</span>
         </p>

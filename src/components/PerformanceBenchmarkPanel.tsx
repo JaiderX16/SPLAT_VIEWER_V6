@@ -60,11 +60,11 @@ const statusDotClass: Record<BenchmarkStatus, string> = {
 };
 
 const statusTextClass: Record<BenchmarkStatus, string> = {
-  ideal: 'text-[color:var(--lg-on)]',
-  safe: 'text-[color:var(--lg-on)]',
-  ok: 'text-[color:var(--lg-fill)]',
+  ideal: 'text-[color:var(--ui-success-text)]',
+  safe: 'text-[color:var(--ui-success-text)]',
+  ok: 'text-[color:var(--ui-accent-text)]',
   warn: 'text-[color:var(--lg-muted)]',
-  danger: 'text-[color:var(--lg-destructive)]',
+  danger: 'text-[color:var(--ui-danger-text)]',
   unknown: 'text-[color:var(--lg-muted)]',
 };
 

@@ -80,6 +80,12 @@
     background: #000;
   }
 }
+/* In the dark theme green and blue already read well as text; red is lightened a little for the grey panels. */
+.msv[data-theme='dark'] {
+  --ui-danger-text: color-mix(in srgb, var(--lg-destructive) 75%, white);
+  --ui-success-text: var(--lg-on);
+  --ui-accent-text: var(--lg-fill);
+}
 /* Anything focusable that Glisse does not style still shows where the keyboard is. A Glisse field
    (.lg-input) rings its whole pill, not the input inside it. */
 @layer base {
@@ -122,6 +128,11 @@
     --lg-focus-outline: 2px solid var(--lg-foreground);
     --ui-danger-hover-bg: color-mix(in srgb, var(--lg-destructive) 10%, transparent);
     --ui-danger-hover-text: var(--lg-destructive);
+    /* Status colours for text. Glisse's red, green and blue are bright enough for dots and fills, but as text on
+       the light glass they stay under the 4.5:1 AA needs: there they are darkened; in the dark theme they are kept. */
+    --ui-danger-text: color-mix(in srgb, var(--lg-destructive) 62%, black);
+    --ui-success-text: color-mix(in srgb, var(--lg-on) 50%, black);
+    --ui-accent-text: color-mix(in srgb, var(--lg-fill) 68%, black);
   }
 
   /* While the view moves the browser would blur the scene again behind every panel, every frame (about 15 % of

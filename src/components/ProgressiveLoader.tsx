@@ -63,7 +63,7 @@ const ProgressiveLoader: React.FC<ProgressiveLoaderProps> = ({ state, compact = 
       <div className="absolute inset-x-0 bottom-44 md:bottom-24 z-50 flex items-center justify-center px-4 pointer-events-none" role="alert">
         <div className={`glass relative isolate flex items-center gap-3 min-h-12 py-2 pl-4 rounded-3xl pointer-events-auto max-w-full md:max-w-[560px] ${onRetry ? 'pr-2' : 'pr-5'}`}>
           <AlertCircle className="w-4 h-4 text-[color:var(--lg-destructive)] shrink-0" aria-hidden />
-          <span className="text-sm font-medium text-[color:var(--lg-destructive)]">{state.message}</span>
+          <span className="text-sm font-medium text-[color:var(--ui-danger-text)]">{state.message}</span>
           {onRetry && (
             <Button icon={<RotateCw className="h-4 w-4" />} className="!h-11 shrink-0" onClick={onRetry}>
               Reintentar
