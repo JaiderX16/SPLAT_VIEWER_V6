@@ -114,7 +114,12 @@ npm run dev      # http://localhost:5182
 npm run build
 npm run lint
 npm test         # self-checks of the packing, LOD and culling math (Node 23.6+)
+npm run test:e2e # end-to-end tests in Chromium, desktop and phone (Playwright)
 ```
+
+`npm run test:e2e` builds the app, serves it with `vite preview` and runs `e2e/` in a desktop and a Pixel 7 viewport.
+Demo scene downloads are answered with a small generated scene, so the tests need no network; without a GPU the viewer
+falls back to WebGL, drawn by SwiftShader. Install the browser once with `npx playwright install chromium`.
 
 In development the library also lists `model/scene.splat`, a local scene kept out of git.
 

@@ -23,7 +23,8 @@
     "preview": "vite preview",
     "build:lib": "vite build --mode lib",
     "dev:lib": "vite build --mode lib --watch",
-    "prepack": "npm run build:lib"
+    "prepack": "npm run build:lib",
+    "test:e2e": "playwright test"
   },
   "peerDependencies": {
     "react": ">=18",
@@ -31,6 +32,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.63.0",
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-slot": "^1.2.4",
     "@types/node": "^24.10.1",
