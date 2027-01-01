@@ -65,5 +65,8 @@
   },
   "overrides": {
     "@modelcontextprotocol/server": "^2.6.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^6.0.3"
   }
 }

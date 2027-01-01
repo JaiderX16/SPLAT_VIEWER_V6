@@ -1,6 +1,6 @@
 import path from "path"
 import react from "@vitejs/plugin-react"
-import { defineConfig } from "vite"
+import { defineConfig, type Plugin } from "vite"
 import { inspectAttr } from 'kimi-plugin-inspect-react'
 import { wgslVitePlugin } from '@vgpu/wgsl/loader-vite'
 
@@ -16,6 +16,23 @@ const crossOriginIsolationHeaders = {
   'Cross-Origin-Embedder-Policy': 'credentialless',
 };
 
+// The Latin Inter file is needed for the first paint: preload it so text does not wait for the CSS to name it.
+function preloadLatinFont(): Plugin {
+  return {
+    name: 'preload-latin-font',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, ctx) {
+        const file = Object.keys(ctx.bundle ?? {}).find((name) => /inter-latin-wght-normal.*\.woff2$/.test(name));
+        return file
+          ? [{ tag: 'link', attrs: { rel: 'preload', href: `./${file}`, as: 'font', type: 'font/woff2', crossorigin: '' }, injectTo: 'head' }]
+          : [];
+      },
+    },
+  };
+}
+
 // `vite build --mode lib` (npm run build:lib) packages the viewer as an npm library
 // in lib/: one ES entry plus lazy chunks, React left to the host app.
 export default defineConfig(({ command, mode }) => {
@@ -27,7 +44,7 @@ export default defineConfig(({ command, mode }) => {
   // so the browser bundle never ships the WGSL parser.
   // inspectAttr tags every JSX element with its source line (code-path="…") for the
   // dev inspector: dev server only, never in a build.
-  plugins: [command === 'serve' && inspectAttr(), react(), wgslVitePlugin()],
+  plugins: [command === 'serve' && inspectAttr(), react(), wgslVitePlugin(), mode !== 'lib' && preloadLatinFont()],
   worker: {
     format: 'es',
   },
