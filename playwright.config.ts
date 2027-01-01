@@ -22,8 +22,15 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    { name: 'escritorio', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 }, launchOptions } },
-    { name: 'movil', use: { ...devices['Pixel 7'], launchOptions } },
+    { name: 'escritorio', grepInvert: /@webgpu/, use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 }, launchOptions } },
+    { name: 'movil', grepInvert: /@webgpu/, use: { ...devices['Pixel 7'], launchOptions } },
+    // WebGPU on SwiftShader: with a real GPU the scene draws with WebGPU; here the device is usually lost and the
+    // viewer must move the scene to WebGL by itself.
+    {
+      name: 'escritorio-webgpu',
+      grep: /@webgpu/,
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 }, launchOptions: { args: [...launchOptions.args, '--enable-unsafe-webgpu'] } },
+    },
   ],
   webServer: {
     command: `npm run build && npx vite preview --port ${PORT} --strictPort --host 127.0.0.1`,

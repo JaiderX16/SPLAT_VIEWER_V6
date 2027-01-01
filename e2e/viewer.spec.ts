@@ -103,3 +103,13 @@ test('cambiar de escena a mitad de una descarga no muestra errores', async ({ pa
   await page.waitForTimeout(4000); // la descarga de Torre termina o se cancela
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('con WebGPU la escena se ve, aunque la GPU falle y haya que pasar a WebGL @webgpu', async ({ page }) => {
+  // Del tamaño de Taza: con pocos splats SwiftShader no pierde el dispositivo y el cambio a WebGL no se prueba.
+  const body = syntheticSplat(190_000);
+  await page.route(/Taza/, (route) => route.fulfill({ status: 200, body, headers: { 'content-type': 'application/octet-stream', 'access-control-allow-origin': '*' } }));
+  await chooseScene(page, 'Taza');
+  await expectSceneLoaded(page);
+  await page.waitForTimeout(3000); // un fallo de la GPU llega con los primeros fotogramas
+  await expectSceneLoaded(page);
+});
