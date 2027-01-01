@@ -1,0 +1,17 @@
+{
+  "name": "MemorIA — Visor 3D de Gaussian Splatting",
+  "short_name": "MemorIA",
+  "description": "Visualizador 3D de Gaussian Splatting en tiempo real con carga progresiva y navegación cinemática.",
+  "lang": "es",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#0a0a0c",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

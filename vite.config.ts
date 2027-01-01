@@ -73,6 +73,8 @@ export default defineConfig(({ command, mode }) => {
   },
   build: mode === 'lib' ? {
     outDir: 'lib',
+    // public/ holds the app's icons, manifest and robots.txt: not part of the npm package.
+    copyPublicDir: false,
     chunkSizeWarningLimit: 1500,
     lib: { entry: 'src/lib.ts', formats: ['es'], fileName: 'splat-viewer', cssFileName: 'style' },
     rollupOptions: { external: [/^react($|\/)/, /^react-dom($|\/)/] },
