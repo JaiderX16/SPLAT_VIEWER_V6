@@ -5,6 +5,10 @@ import '@fontsource-variable/inter'
 import './index.css'
 import App from './App.tsx'
 
+// Error reporting only when the build names a Sentry project; without it nothing is downloaded.
+const sentryDsn = import.meta.env.VITE_SENTRY_DSN
+if (sentryDsn) void import('./lib/monitoring').then(({ startMonitoring }) => startMonitoring(sentryDsn))
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <div style={{ height: '100dvh' }}>
