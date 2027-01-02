@@ -53,13 +53,14 @@ optimizeDeps: {
 - **Hide what the camera can't see** — splats off screen or behind walls (a voxel occlusion grid) are skipped, per splat and per LOD node; scan noise (giant and needle splats) and what lies under the floor are hidden too (on by default, switchable).
 - **Front to back, in layers** — each splat is projected once per frame in compute; then they are drawn nearest first, and pixels that are already opaque are closed with the depth test, so what lies behind is not painted. The barely visible edge of each splat (under 2/255) is left out, and GPUs with `shader-f16` carry less data to each pixel.
 - **Adaptive quality** — while the camera moves, a GPU that can't keep up draws at a lower resolution (enlarged with a sharp Catmull-Rom filter), then with fewer splats; full quality returns as soon as it rests (on by default, switchable). The panels also drop their background blur while the view moves.
-- **Fluid camera** — damped orbit, pan, dolly, and pinch; cinematic intro with auto-orbit that stops on interaction.
+- **Fluid camera** — damped orbit, pan, dolly, and pinch; cinematic intro with auto-orbit that stops on interaction (skipped when the system asks for reduced motion).
 - **Interior navigation** — walk through the place at eye height, over furniture and never through walls; WASD, touch gestures, tap-to-go and gyroscope look (key `V` switches between orbit and interior).
 - **Cinematic reveal** — splats stream in as points and a wave grows them into the full scene, outward from the origin.
 - **Click to navigate** — click a surface to fly toward it; in the editor view (minimap) click to glide the orbit pivot there.
 - **Editor view** — picture-in-picture overview with grid, the camera frustum, and the splats currently being drawn.
 - **Advanced controls** — view presets (keys `0`–`6`), orthographic/perspective, FOV, grid and axes, scene background.
 - **Light / dark theme** — frosted pearl-gray light mode and smoke-glass dark mode; follows the OS until the user picks one (`localStorage` key `memoria-theme`).
+- **Accessible** — keyboard focus ring in both themes, status text at WCAG AA contrast, 44 px touch targets down to 320 px screens, page zoom allowed (a pinch on the scene still moves the camera), Spanish labels throughout.
 - **Performance pill** — FPS, and the active splats inside a ring that fills with the share of the scene on screen; it expands to the full benchmark (exact GPU buffer memory, draw calls, render DPR) scored against a 2026 mid-range mobile target.
 
 ## Architecture
@@ -73,7 +74,10 @@ src/
 │   └── …                          Sidebar, panels, uploader, loader, shadcn/ui primitives
 ├── hooks/useTheme.ts              Light/dark theme (class on <html>)
 └── lib/
-    ├── viewerHandle.ts            Backend-agnostic viewer contract shared by both renderers
+    ├── viewerHandle.ts            Backend-agnostic viewer contract shared by both renderers, load error messages
+    ├── mountSignal.ts             Lets calls wait for a lazily loaded viewer to mount
+    ├── sceneSearch.ts, motion.ts  Accent-insensitive search, reduced-motion check
+    ├── monitoring.ts              Optional Sentry error reporting
     ├── performanceBenchmark.ts    Benchmark targets and scoring
     ├── editorOverlay.ts           Editor view for the WebGL backend
     └── webgpu-splat/
@@ -113,13 +117,16 @@ npm install
 npm run dev      # http://localhost:5182
 npm run build
 npm run lint
-npm test         # self-checks of the packing, LOD and culling math (Node 23.6+)
+npm test         # self-checks: packing, LOD and culling math, load errors, search, CSP hash (Node 23.6+)
 npm run test:e2e # end-to-end tests in Chromium, desktop and phone (Playwright)
 ```
 
-`npm run test:e2e` builds the app, serves it with `vite preview` and runs `e2e/` in a desktop and a Pixel 7 viewport.
-Demo scene downloads are answered with a small generated scene, so the tests need no network; without a GPU the viewer
-falls back to WebGL, drawn by SwiftShader. Install the browser once with `npx playwright install chromium`.
+`npm run test:e2e` builds the app, serves it with `vite preview` and runs `e2e/` in three projects: a 1280×800 desktop
+and a Pixel 7 on WebGL, and a desktop with WebGPU on (`--enable-unsafe-webgpu`). Demo scene downloads are answered with
+a generated scene, so the tests need no network; without a GPU both renderers are drawn by SwiftShader (there the WebGPU
+device is usually lost, which also tests the move to WebGL). They cover loading, switching and searching scenes, load
+errors and Reintentar, local files, the theme, keyboard focus, 44 px touch targets at 320×568, 375×667 and 568×320,
+and reduced motion. Install the browser once with `npx playwright install chromium`.
 
 In development the library also lists `model/scene.splat`, a local scene kept out of git.
 
@@ -128,6 +135,30 @@ Shaders are prepared at build time by the `@vgpu/wgsl` Vite plugin. Validate the
 ```bash
 npx vgpu check src/lib/webgpu-splat/splat.wgsl --require-validation
 ```
+
+## Configuration
+
+Every setting is optional and read at build time; copy `.env.example` to `.env.local` to set them.
+
+| Variable | |
+|---|---|
+| `VITE_SENTRY_DSN` | Sentry DSN. When set, uncaught errors are reported (no tracing, no cookies, headers or user data); when empty, no Sentry code is built in. |
+| `VITE_SENTRY_ENVIRONMENT` | Environment name in Sentry; defaults to the Vite mode. |
+
+Nothing secret belongs in these: Vite puts `VITE_` variables in the bundle.
+
+## Deploying
+
+The app is static (`npm run build` → `dist/`). On Vercel, `vercel.json` adds:
+
+- **Security headers** — a Content-Security-Policy, HSTS, `X-Content-Type-Options`, `X-Frame-Options`, Referrer-Policy,
+  COOP and a Permissions-Policy. The CSP allows the inline theme script in `index.html` by its hash: change that script
+  and update the hash, or the theme will not apply (`npm test` checks they match). Scenes may come from any `https:`
+  host, so `connect-src` allows them all.
+- **Caching** — `assets/` (hashed names) for a year, `index.html` always revalidated.
+
+`public/` holds the icons, `manifest.webmanifest`, `robots.txt` and a Spanish `404.html` that Vercel serves for unknown
+paths. Once the production domain is known, add `og:url`, `og:image`, a canonical link and a sitemap.
 
 ## Lighter scenes
 
