@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Página no encontrada — MemorIA</title>
+    <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #c8c8cd;
+        --card: rgb(255 255 255 / 0.6);
+        --ink: rgb(0 0 0 / 0.88);
+        --ink-2: rgb(0 0 0 / 0.68);
+        --button: #1d1d1f;
+        --on-button: #fff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #000;
+          --card: rgb(40 40 40 / 0.62);
+          --ink: #fff;
+          --ink-2: rgb(255 255 255 / 0.72);
+          --button: #fff;
+          --on-button: #000;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--ink);
+        font: 16px/1.5 Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      main {
+        width: 100%;
+        max-width: 420px;
+        padding: 32px 28px;
+        border-radius: 28px;
+        background: var(--card);
+        box-shadow: 0 10px 40px -12px rgb(0 0 0 / 0.35);
+        text-align: center;
+      }
+      img { width: 48px; height: 48px; }
+      h1 { margin: 16px 0 8px; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+      p { margin: 0 0 24px; color: var(--ink-2); }
+      a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 0 22px;
+        border-radius: 999px;
+        background: var(--button);
+        color: var(--on-button);
+        font-weight: 500;
+        text-decoration: none;
+      }
+      a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/favicon.svg" alt="" />
+      <h1>Esta página no existe</h1>
+      <p>La dirección no lleva a ninguna escena ni sección del visor. Revisa el enlace o vuelve al inicio.</p>
+      <a href="/">Volver al visor</a>
+    </main>
+  </body>
+</html>
